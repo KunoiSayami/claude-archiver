@@ -162,6 +162,8 @@ pub enum StatsGroup {
     Day,
     Project,
     Session,
+    /// `YYYY-MM-DDTHH` (UTC)
+    Hour,
 }
 
 impl StatsGroup {
@@ -173,6 +175,7 @@ impl StatsGroup {
             Self::Day => "substr(dedup.ts, 1, 10)",
             Self::Project => "s.project",
             Self::Session => "dedup.session_id",
+            Self::Hour => "substr(dedup.ts, 1, 13)",
         }
     }
 }
@@ -206,4 +209,19 @@ impl StatsRow {
     pub fn output(&self) -> i64 {
         self.output
     }
+}
+
+/// One session's usage within a time range (serialized to the dashboard).
+#[derive(Debug, sqlx::FromRow, Serialize)]
+pub struct SessionRow {
+    session_id: String,
+    project: String,
+    title: Option<String>,
+    responses: i64,
+    input: i64,
+    cache_creation: i64,
+    cache_read: i64,
+    output: i64,
+    first_ts: String,
+    last_ts: String,
 }

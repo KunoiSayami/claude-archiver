@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{error, info, warn};
 
 use crate::db::Db;
-use crate::types::{StatsGroup, StatsRow};
+use crate::types::{SessionRow, StatsGroup, StatsRow};
 
 const INDEX_HTML: &str = include_str!("web/index.html");
 
@@ -21,7 +21,17 @@ struct StatsQuery {
     #[serde(default)]
     by: StatsGroup,
     since: Option<String>,
+    /// Exclusive upper bound (`YYYY-MM-DD` or a full timestamp).
+    until: Option<String>,
 }
+
+#[derive(Deserialize)]
+struct SessionsQuery {
+    since: Option<String>,
+    until: Option<String>,
+}
+
+const SESSION_LIMIT: i64 = 500;
 
 #[derive(Serialize)]
 struct StatsResponse {
@@ -39,7 +49,7 @@ async fn api_stats(
     Query(query): Query<StatsQuery>,
 ) -> Result<Json<StatsResponse>, StatusCode> {
     let rows = db
-        .token_stats(query.by, query.since.as_deref())
+        .token_stats(query.by, query.since.as_deref(), query.until.as_deref())
         .await
         .map_err(internal_error)?;
     let missing_message_id = db
@@ -50,6 +60,20 @@ async fn api_stats(
         rows,
         missing_message_id,
     }))
+}
+
+async fn api_sessions(
+    State(db): State<Arc<Db>>,
+    Query(query): Query<SessionsQuery>,
+) -> Result<Json<Vec<SessionRow>>, StatusCode> {
+    db.session_stats(
+        query.since.as_deref(),
+        query.until.as_deref(),
+        SESSION_LIMIT,
+    )
+    .await
+    .map(Json)
+    .map_err(internal_error)
 }
 
 fn internal_error(e: anyhow::Error) -> StatusCode {
@@ -75,6 +99,7 @@ pub async fn serve(
     let app = Router::new()
         .route("/", get(index))
         .route("/api/stats", get(api_stats))
+        .route("/api/sessions", get(api_sessions))
         .with_state(Arc::clone(&db));
 
     let listener = tokio::net::TcpListener::bind(bind).await?;

@@ -4,7 +4,33 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use std::path::Path;
 use std::str::FromStr;
 
-use crate::types::{MessageRow, StatsGroup, StatsRow};
+use crate::types::{MessageRow, SessionRow, StatsGroup, StatsRow};
+
+/// One row per API response (see migration 0004), shared by the stats queries.
+///
+/// Every content-block line of a response repeats the same usage, so rows are
+/// grouped by `message_id` and the counters are the max over the group. Forked
+/// or resumed sessions copy history under new uuids with the same message id; a
+/// response is attributed to the session that started first (`owner` sorts by
+/// `started_at`), not to an arbitrary copy.
+const DEDUP_CTE: &str = "WITH agg AS (
+        SELECT COALESCE(m.message_id, m.uuid)                     AS mid,
+               MIN(COALESCE(s.started_at, '') || '|' || m.session_id) AS owner,
+               MIN(m.model)                 AS model,
+               MIN(m.timestamp)             AS ts,
+               MAX(m.input_tokens)          AS i,
+               MAX(m.cache_creation_tokens) AS cc,
+               MAX(m.cache_read_tokens)     AS cr,
+               MAX(m.output_tokens)         AS o
+        FROM messages m
+        LEFT JOIN sessions s ON s.id = m.session_id
+        WHERE m.type = 'assistant'
+          AND m.input_tokens IS NOT NULL
+          AND COALESCE(m.model, '') <> '<synthetic>'
+        GROUP BY mid
+     ), dedup AS (
+        SELECT agg.*, substr(owner, instr(owner, '|') + 1) AS session_id FROM agg
+     )";
 
 #[derive(Clone)]
 pub struct Db {
@@ -120,24 +146,11 @@ impl Db {
         &self,
         group_by: StatsGroup,
         since: Option<&str>,
+        until: Option<&str>,
     ) -> Result<Vec<StatsRow>> {
         let key = group_by.sql_expr();
         let sql = format!(
-            "WITH dedup AS (
-                SELECT COALESCE(message_id, uuid) AS mid,
-                       MIN(session_id)            AS session_id,
-                       MIN(model)                 AS model,
-                       MIN(timestamp)             AS ts,
-                       MAX(input_tokens)          AS i,
-                       MAX(cache_creation_tokens) AS cc,
-                       MAX(cache_read_tokens)     AS cr,
-                       MAX(output_tokens)         AS o
-                FROM messages
-                WHERE type = 'assistant'
-                  AND input_tokens IS NOT NULL
-                  AND COALESCE(model, '') <> '<synthetic>'
-                GROUP BY mid
-             )
+            "{DEDUP_CTE}
              SELECT COALESCE({key}, 'unknown') AS key,
                     COUNT(*) AS responses,
                     COALESCE(SUM(i), 0)  AS input,
@@ -146,13 +159,50 @@ impl Db {
                     COALESCE(SUM(o), 0)  AS output
              FROM dedup
              LEFT JOIN sessions s ON s.id = dedup.session_id
-             WHERE (?1 IS NULL OR ts >= ?1)
+             WHERE (?1 IS NULL OR ts >= ?1) AND (?2 IS NULL OR ts < ?2)
              GROUP BY 1
              ORDER BY 1"
         );
         // `key` is a fixed string from `StatsGroup::sql_expr`, never user input.
         let rows = sqlx::query_as::<_, StatsRow>(sqlx::AssertSqlSafe(sql))
             .bind(since)
+            .bind(until)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows)
+    }
+
+    /// Per-session usage within `[since, until)`, largest total input first.
+    pub async fn session_stats(
+        &self,
+        since: Option<&str>,
+        until: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<SessionRow>> {
+        let sql = format!(
+            "{DEDUP_CTE}
+             SELECT dedup.session_id AS session_id,
+                    s.project        AS project,
+                    s.ai_title       AS title,
+                    COUNT(*)         AS responses,
+                    COALESCE(SUM(i), 0)  AS input,
+                    COALESCE(SUM(cc), 0) AS cache_creation,
+                    COALESCE(SUM(cr), 0) AS cache_read,
+                    COALESCE(SUM(o), 0)  AS output,
+                    MIN(ts) AS first_ts,
+                    MAX(ts) AS last_ts
+             FROM dedup
+             JOIN sessions s ON s.id = dedup.session_id
+             WHERE (?1 IS NULL OR ts >= ?1) AND (?2 IS NULL OR ts < ?2)
+             GROUP BY dedup.session_id
+             ORDER BY SUM(i + cc + cr) DESC
+             LIMIT ?3"
+        );
+        // `DEDUP_CTE` is a constant; every value is bound.
+        let rows = sqlx::query_as::<_, SessionRow>(sqlx::AssertSqlSafe(sql))
+            .bind(since)
+            .bind(until)
+            .bind(limit)
             .fetch_all(&self.pool)
             .await?;
         Ok(rows)

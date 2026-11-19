@@ -82,6 +82,10 @@ enum Command {
         /// Only count responses at or after this date/time (e.g. 2026-11-01)
         #[arg(long, value_name = "DATE")]
         since: Option<String>,
+
+        /// Only count responses before this date/time (exclusive)
+        #[arg(long, value_name = "DATE")]
+        until: Option<String>,
     },
 }
 
@@ -336,8 +340,10 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    if let Some(Command::Stats { by, since }) = args.command {
-        let rows = db.token_stats(by, since.as_deref()).await?;
+    if let Some(Command::Stats { by, since, until }) = args.command {
+        let rows = db
+            .token_stats(by, since.as_deref(), until.as_deref())
+            .await?;
         let missing = db.count_missing_message_id().await?;
         stats::print_table(&rows);
         if missing > 0 {

@@ -64,7 +64,8 @@ claude-archiver --watch 10 --max-idle-interval 600
 ```sh
 claude-archiver stats                      # per model
 claude-archiver stats --by day --since 2026-11-01
-claude-archiver stats --by project         # or: model, day, project, session
+claude-archiver stats --by hour --since 2026-09-18 --until 2026-09-19   # --until is exclusive
+claude-archiver stats --by project         # or: model, day, hour, project, session
 ```
 
 Claude Code writes one line per content block and repeats the same `usage` on every line of an API response, so a plain `SUM` over `messages` overcounts. `stats` deduplicates by the API `message_id` (taking the max of each counter) and skips `<synthetic>` messages.
