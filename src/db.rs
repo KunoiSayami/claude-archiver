@@ -374,7 +374,7 @@ impl Db {
         let mtime = mtime as i64;
         sqlx::query(
             "INSERT INTO plan_files(slug, content, modified_at) VALUES(?,?,?)
-             ON CONFLICT(slug, modified_at) DO NOTHING",
+             ON CONFLICT(origin, slug, modified_at) DO NOTHING",
         )
         .bind(slug)
         .bind(content)
@@ -386,12 +386,13 @@ impl Db {
 
     pub async fn is_plan_current(&self, slug: &str, mtime: u64) -> Result<bool> {
         let mtime = mtime as i64;
-        let row: Option<(i64,)> =
-            sqlx::query_as("SELECT modified_at FROM plan_files WHERE slug = ? AND modified_at = ?")
-                .bind(slug)
-                .bind(mtime)
-                .fetch_optional(&self.pool)
-                .await?;
+        let row: Option<(i64,)> = sqlx::query_as(
+            "SELECT modified_at FROM plan_files WHERE origin = '' AND slug = ? AND modified_at = ?",
+        )
+        .bind(slug)
+        .bind(mtime)
+        .fetch_optional(&self.pool)
+        .await?;
         Ok(row.is_some())
     }
 
@@ -405,7 +406,7 @@ impl Db {
         let mtime = mtime as i64;
         sqlx::query(
             "INSERT INTO memory_files(scope, name, content, modified_at) VALUES(?,?,?,?)
-             ON CONFLICT(scope, name, modified_at) DO NOTHING",
+             ON CONFLICT(origin, scope, name, modified_at) DO NOTHING",
         )
         .bind(scope)
         .bind(name)
@@ -419,7 +420,7 @@ impl Db {
     pub async fn is_memory_current(&self, scope: &str, name: &str, mtime: u64) -> Result<bool> {
         let mtime = mtime as i64;
         let row: Option<(i64,)> = sqlx::query_as(
-            "SELECT modified_at FROM memory_files WHERE scope = ? AND name = ? AND modified_at = ?",
+            "SELECT modified_at FROM memory_files WHERE origin = '' AND scope = ? AND name = ? AND modified_at = ?",
         )
         .bind(scope)
         .bind(name)

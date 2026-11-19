@@ -14,8 +14,10 @@ Claude Code stores conversations as `.jsonl` files under `~/.claude/projects/`. 
 | `sessions` | One row per conversation, with AI-generated title and start time |
 | `messages` | Every message (human and assistant), with token counts and API `message_id` |
 | `raw_events` | Unrecognised event types stored verbatim as JSON, one row per distinct `(session, type, json)` (repeats of an identical line are not counted) |
-| `plan_files` | Plan file revisions keyed by `(slug, mtime)` |
+| `plan_files` | Plan file revisions keyed by `(origin, slug, mtime)` |
 | `processed_files` | Tracks which `.jsonl` files have been ingested (by mtime) |
+| `memory_files` | Memory file revisions keyed by `(origin, scope, name, mtime)` |
+| `push_state` | Per-upstream push cursors (`upstream` feature) |
 
 ## Installation
 
@@ -94,6 +96,34 @@ It shows the same deduplicated numbers as `stats`. Pick what you want to see wit
 
 There is no authentication and the dashboard exposes **full conversation contents** (prompts, code, tool output), so keep `--bind` on a loopback address (a warning is logged otherwise). The page is embedded in the binary and loads nothing from the network.
 
+### Upstream server (several machines, one archive)
+
+The `upstream` feature adds a central ingest server and a push option, so archivers on several machines can feed one shared archive. It is opt-in (it pulls in an HTTP client and the PostgreSQL driver): `cargo install --path . --features upstream`.
+
+**Which database?** Use **PostgreSQL** for the upstream server: it handles many concurrent writers, and you can back it up and query it with the usual tools (`pg_dump`, `psql`). Use **SQLite as the backup**: every machine keeps its own complete local SQLite archive, and pushing only reads it (the only thing written locally is a push cursor), so the local files remain an independent copy if the server is ever lost. A SQLite-backed upstream (omit `--database-url`) also works and suits a single small installation.
+
+```sh
+# on the server: a shared token (16+ characters), kept out of the process list
+openssl rand -hex 32 > ~/.config/claude-archiver-token && chmod 600 ~/.config/claude-archiver-token
+
+# PostgreSQL (recommended); the URL holds the password, so pass it via the environment
+export ARCHIVER_UPSTREAM_DATABASE_URL='postgres://archiver:secret@127.0.0.1/archive'
+claude-archiver upstream --token-file ~/.config/claude-archiver-token   # 127.0.0.1:8788
+
+# SQLite instead
+claude-archiver --db /srv/archive.db upstream --token-file ~/.config/claude-archiver-token
+
+# on each machine: archive locally as usual, and also push
+claude-archiver --watch 60 --push-url https://archive.example.com --push-token-file ~/.config/claude-archiver-token --origin laptop
+```
+
+- The schema is created automatically (`migrations_pg/` for PostgreSQL). The server only listens for `POST /api/ingest` (bearer token) and `GET /healthz`.
+- The server speaks plain HTTP and the token and conversations travel in it, so keep `--bind` on loopback and put a TLS reverse proxy in front (for nginx set `client_max_body_size 256m;`). The client warns when `--push-url` is plain `http://` to a non-loopback host.
+- `--origin` (default: the host name) is recorded on sessions, plan revisions and memory revisions so machines can be told apart. It is a label sent by the client; all machines share one token, so it is not authenticated.
+- A push is incremental and idempotent: progress is kept per upstream URL and advanced only after the server acknowledged a batch, a failed push is retried on the next poll (in one-shot mode it makes the command exit with an error), and re-sending a batch never creates duplicates. Messages are keyed by uuid, so the same session pushed from two machines merges.
+- A session title, or a message id, that changes on an already-pushed row is only sent again once that session gets a new message.
+- **Limits:** `serve` and `stats` read SQLite only. With a SQLite upstream, run them against its file (`claude-archiver --db /srv/archive.db serve`); with PostgreSQL, query the tables with SQL for now (they mirror the SQLite schema, timestamps included as text). The dashboard is deliberately not part of the ingest server, which is the only thing you should expose beyond loopback.
+
 ### Options
 
 | Flag | Default | Description |
@@ -104,6 +134,9 @@ There is no authentication and the dashboard exposes **full conversation content
 | `--force` | false | Re-process files even if mtime is unchanged |
 | `--watch SECONDS` | _(disabled)_ | Enable watch mode with this base interval |
 | `--max-idle-interval SECONDS` | `1200` | Maximum poll interval when idle (watch mode only) |
+| `--push-url URL` | _(disabled)_ | Also push to this upstream server (`upstream` feature) |
+| `--push-token-file PATH` | _(env `ARCHIVER_PUSH_TOKEN`)_ | File holding the upstream token |
+| `--origin NAME` | host name | Machine name recorded upstream |
 
 ### Logging
 

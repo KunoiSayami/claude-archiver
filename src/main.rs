@@ -1,8 +1,12 @@
 mod db;
 mod parser;
+#[cfg(feature = "upstream")]
+mod push;
 mod scanner;
 mod stats;
 mod types;
+#[cfg(feature = "upstream")]
+mod upstream;
 #[cfg(feature = "web")]
 mod web;
 
@@ -52,6 +56,21 @@ struct Args {
     /// Maximum polling interval when idle, in seconds (default: 1200 = 20 min)
     #[arg(long, value_name = "SECONDS", default_value_t = 1200)]
     max_idle_secs: u64,
+
+    /// Also push new data to this upstream server (base URL, e.g. https://host/archive)
+    #[cfg(feature = "upstream")]
+    #[arg(long, value_name = "URL")]
+    push_url: Option<String>,
+
+    /// File holding the upstream token (or set ARCHIVER_PUSH_TOKEN)
+    #[cfg(feature = "upstream")]
+    #[arg(long, value_name = "PATH", requires = "push_url")]
+    push_token_file: Option<PathBuf>,
+
+    /// Machine name sent to the upstream server (default: this host's name)
+    #[cfg(feature = "upstream")]
+    #[arg(long, value_name = "NAME", requires = "push_url")]
+    origin: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -73,6 +92,32 @@ enum Command {
         #[arg(long, value_name = "ADDR", default_value = "127.0.0.1:8787")]
         bind: std::net::SocketAddr,
     },
+    /// Run the central ingest server that archivers push to (requires the `upstream` feature)
+    ///
+    /// PostgreSQL is the recommended store: pass --database-url postgres://…
+    /// (or set ARCHIVER_UPSTREAM_DATABASE_URL). Without it the SQLite file from
+    /// --db is used, which suits a single small installation. Keep each machine's
+    /// local SQLite archive as the backup: pushing never changes it. The token
+    /// comes from --token-file or ARCHIVER_UPSTREAM_TOKEN (16+ characters).
+    #[cfg(feature = "upstream")]
+    Upstream {
+        /// Address to listen on; plain HTTP, so put a TLS reverse proxy in front
+        #[arg(long, value_name = "ADDR", default_value = "127.0.0.1:8788")]
+        bind: std::net::SocketAddr,
+
+        /// PostgreSQL connection URL (contains the password: prefer the env var)
+        #[arg(
+            long,
+            value_name = "URL",
+            env = "ARCHIVER_UPSTREAM_DATABASE_URL",
+            hide_env_values = true
+        )]
+        database_url: Option<String>,
+
+        /// File holding the shared token pushers must send
+        #[arg(long, value_name = "PATH")]
+        token_file: Option<PathBuf>,
+    },
     /// Print token usage, deduplicated per API response
     Stats {
         /// Group results by this key
@@ -87,6 +132,22 @@ enum Command {
         #[arg(long, value_name = "DATE")]
         until: Option<String>,
     },
+}
+
+/// A secret from a file (trimmed) or, if no file is given, from `env_var`.
+/// Never taken from a plain flag value, which would show up in `ps`.
+#[cfg(feature = "upstream")]
+fn read_secret(file: Option<&std::path::Path>, env_var: &str) -> Result<String> {
+    use anyhow::Context;
+    let secret = match file {
+        Some(path) => std::fs::read_to_string(path)
+            .with_context(|| format!("cannot read {}", path.display()))?,
+        None => std::env::var(env_var)
+            .map_err(|_| anyhow::anyhow!("no token: pass a token file or set {env_var}"))?,
+    };
+    let secret = secret.trim().to_string();
+    anyhow::ensure!(!secret.is_empty(), "the token is empty");
+    Ok(secret)
 }
 
 fn default_db_path() -> Result<PathBuf> {
@@ -317,6 +378,21 @@ async fn main() -> Result<()> {
         None => default_db_path()?,
     };
 
+    // Runs before the local database is opened: with PostgreSQL selected there
+    // must be no side effect of creating or migrating a local SQLite file.
+    #[cfg(feature = "upstream")]
+    if let Some(Command::Upstream {
+        bind,
+        ref database_url,
+        ref token_file,
+    }) = args.command
+    {
+        let token = read_secret(token_file.as_deref(), "ARCHIVER_UPSTREAM_TOKEN")?;
+        let store = upstream::Store::open(database_url.as_deref(), &db_path).await?;
+        let shutdown = Shutdown::on_ctrl_c();
+        return upstream::serve(store, token, bind, shutdown.subscribe().wait()).await;
+    }
+
     info!(db = %db_path.display(), "claude-archiver starting");
 
     let db = Db::open(&db_path).await?;
@@ -366,6 +442,19 @@ async fn main() -> Result<()> {
 
     info!(source = %source_path.display(), "archiving");
 
+    #[cfg(feature = "upstream")]
+    let push_config = match args.push_url {
+        Some(ref url) => {
+            let token = read_secret(args.push_token_file.as_deref(), "ARCHIVER_PUSH_TOKEN")?;
+            let origin = args.origin.clone().unwrap_or_else(push::default_origin);
+            info!(%origin, "pushing new data to the upstream server");
+            Some(std::sync::Arc::new(push::PushConfig::new(
+                url, token, origin,
+            )?))
+        }
+        None => None,
+    };
+
     let watch_config = |base_secs: u64| WatchConfig {
         source_path: source_path.clone(),
         plans_path: plans_path.clone(),
@@ -375,6 +464,8 @@ async fn main() -> Result<()> {
         force: args.force,
         base_secs,
         max_idle_secs: args.max_idle_secs,
+        #[cfg(feature = "upstream")]
+        push: push_config.clone(),
     };
 
     // `serve` runs the dashboard; with `--watch` the archive loop runs beside it.
@@ -411,6 +502,11 @@ async fn main() -> Result<()> {
                 args.force,
             )
             .await?;
+            #[cfg(feature = "upstream")]
+            if let Some(ref push) = push_config {
+                // One-shot: a failed push is an error exit so cron/systemd notice.
+                push::push_pending(&db, push).await?;
+            }
         }
         Some(interval_secs) => {
             let shutdown = Shutdown::on_ctrl_c();
@@ -462,7 +558,7 @@ impl ShutdownSignal {
         *self.0.borrow()
     }
 
-    #[cfg(feature = "web")]
+    #[cfg(any(feature = "web", feature = "upstream"))]
     async fn wait(mut self) {
         let _ = self.0.wait_for(|set| *set).await;
     }
@@ -477,6 +573,22 @@ struct WatchConfig {
     force: bool,
     base_secs: u64,
     max_idle_secs: u64,
+    #[cfg(feature = "upstream")]
+    push: Option<std::sync::Arc<push::PushConfig>>,
+}
+
+/// Pushes pending data upstream if configured. A failure is logged and retried
+/// on the next poll; it never stops archiving. Returns whether anything was sent.
+#[cfg(feature = "upstream")]
+async fn push_if_configured(db: &Db, push: Option<&push::PushConfig>) -> bool {
+    let Some(push) = push else { return false };
+    match push::push_pending(db, push).await {
+        Ok(n) => n > 0,
+        Err(e) => {
+            warn!(error = %format!("{e:#}"), "push to upstream failed, will retry");
+            false
+        }
+    }
 }
 
 /// Poll and archive until `shutdown` is set.
@@ -508,7 +620,8 @@ async fn watch_loop(db: Db, config: WatchConfig, mut shutdown: ShutdownSignal) {
     );
 
     while !shutdown.is_set() {
-        let changed = match run_once(
+        #[allow(unused_mut)]
+        let mut changed = match run_once(
             &db,
             &config.source_path,
             &config.plans_path,
@@ -525,6 +638,11 @@ async fn watch_loop(db: Db, config: WatchConfig, mut shutdown: ShutdownSignal) {
                 false
             }
         };
+
+        #[cfg(feature = "upstream")]
+        if push_if_configured(&db, config.push.as_deref()).await {
+            changed = true;
+        }
 
         if changed {
             if current_secs != base_secs {

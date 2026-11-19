@@ -132,7 +132,8 @@ pub struct AiTitleEvent {
 
 // ── Parsed row ready for DB insertion ────────────────────────────────────────
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "upstream", derive(sqlx::FromRow))]
 pub struct MessageRow {
     pub uuid: String,
     pub session_id: String,
