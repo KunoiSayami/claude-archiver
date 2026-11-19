@@ -9,15 +9,28 @@ use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use tracing::info;
 
+use std::collections::HashMap;
+
 use super::{Accepted, Batch};
 use crate::db::Db;
+use crate::identity::strip_credentials;
 
 // `$n` placeholders work on both backends. ON CONFLICT without a target ignores
 // any unique-constraint violation (raw_events' unique index differs per backend).
+const PROJECT_BY_REPO: &str = "SELECT slug FROM projects WHERE repo_id = $1 ORDER BY slug LIMIT 1";
+const PROJECT_BY_SLUG: &str = "SELECT slug FROM projects WHERE slug = $1";
+const INSERT_IDENTIFIED_PROJECT: &str = "INSERT INTO projects(slug, repo_id, repo_remote)
+     VALUES($1, $2, $3) ON CONFLICT DO NOTHING";
+const FILL_REMOTE: &str =
+    "UPDATE projects SET repo_remote = COALESCE(repo_remote, $1) WHERE repo_id = $2";
+const MOVE_SESSIONS: &str = "UPDATE sessions SET project = $1 WHERE project = $2";
+const DROP_EMPTY_PROJECT: &str = "DELETE FROM projects
+     WHERE slug = $1 AND NOT EXISTS (SELECT 1 FROM sessions WHERE project = $1)";
 const UPSERT_PROJECT: &str = "INSERT INTO projects(slug) VALUES($1) ON CONFLICT(slug) DO NOTHING";
 const UPSERT_SESSION: &str = "INSERT INTO sessions(id, project, ai_title, cwd, started_at, origin)
      VALUES($1, $2, $3, $4, $5, $6)
      ON CONFLICT(id) DO UPDATE SET
+       project    = excluded.project,
        ai_title   = COALESCE(excluded.ai_title, sessions.ai_title),
        cwd        = COALESCE(excluded.cwd, sessions.cwd),
        started_at = COALESCE(sessions.started_at, excluded.started_at),
@@ -36,6 +49,12 @@ const INSERT_PLAN: &str = "INSERT INTO plan_files(origin, slug, content, modifie
 const INSERT_MEMORY: &str = "INSERT INTO memory_files(origin, scope, name, content, modified_at)
      VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING";
 
+/// Server-side key of a project whose repository is unknown: one per origin, so
+/// unrelated projects that merely share a path are never merged.
+fn unidentified_key(origin: &str, slug: &str) -> String {
+    format!("{origin}:{slug}")
+}
+
 pub enum Store {
     Sqlite(Db),
     Postgres(PgPool),
@@ -46,14 +65,84 @@ macro_rules! ingest_with {
     ($pool:expr, $batch:expr) => {{
         let batch: &Batch = $batch;
         let mut tx = $pool.begin().await?;
+
+        // Which server-side project each client slug is. Identified projects are
+        // merged by repo_id; the rest stay scoped to their origin.
+        let mut targets: HashMap<&str, String> = HashMap::new();
+        for p in &batch.projects {
+            let unscoped = unidentified_key(&batch.origin, &p.slug);
+            let target = match p.repo_id.as_deref() {
+                None => unscoped,
+                Some(repo_id) => {
+                    let existing: Option<String> = sqlx::query_scalar(PROJECT_BY_REPO)
+                        .bind(repo_id)
+                        .fetch_optional(&mut *tx)
+                        .await?;
+                    let target = match existing {
+                        Some(slug) => slug,
+                        None => {
+                            // First sighting: keep the client's slug as the readable
+                            // name unless another repository already took it.
+                            let taken: Option<String> = sqlx::query_scalar(PROJECT_BY_SLUG)
+                                .bind(&p.slug)
+                                .fetch_optional(&mut *tx)
+                                .await?;
+                            let slug = if taken.is_some() {
+                                format!("{}~{}", p.slug, &repo_id[..8])
+                            } else {
+                                p.slug.clone()
+                            };
+                            sqlx::query(INSERT_IDENTIFIED_PROJECT)
+                                .bind(&slug)
+                                .bind(repo_id)
+                                .bind(p.repo_remote.as_deref().map(strip_credentials))
+                                .execute(&mut *tx)
+                                .await?;
+                            let registered: Option<String> = sqlx::query_scalar(PROJECT_BY_REPO)
+                                .bind(repo_id)
+                                .fetch_optional(&mut *tx)
+                                .await?;
+                            registered.ok_or_else(|| {
+                                anyhow::anyhow!("project registration raced, retry")
+                            })?
+                        }
+                    };
+                    sqlx::query(FILL_REMOTE)
+                        .bind(p.repo_remote.as_deref().map(strip_credentials))
+                        .bind(repo_id)
+                        .execute(&mut *tx)
+                        .await?;
+                    // Sessions pushed before this project was identified sit under
+                    // the origin-scoped key: move them over.
+                    if unscoped != target {
+                        sqlx::query(MOVE_SESSIONS)
+                            .bind(&target)
+                            .bind(&unscoped)
+                            .execute(&mut *tx)
+                            .await?;
+                        sqlx::query(DROP_EMPTY_PROJECT)
+                            .bind(&unscoped)
+                            .execute(&mut *tx)
+                            .await?;
+                    }
+                    target
+                }
+            };
+            targets.insert(p.slug.as_str(), target);
+        }
+
         for s in &batch.sessions {
+            let project = targets
+                .get(s.project.as_str())
+                .cloned()
+                .unwrap_or_else(|| unidentified_key(&batch.origin, &s.project));
             sqlx::query(UPSERT_PROJECT)
-                .bind(&s.project)
+                .bind(&project)
                 .execute(&mut *tx)
                 .await?;
             sqlx::query(UPSERT_SESSION)
                 .bind(&s.id)
-                .bind(&s.project)
+                .bind(&project)
                 .bind(&s.ai_title)
                 .bind(&s.cwd)
                 .bind(&s.started_at)
@@ -144,6 +233,7 @@ impl Store {
             Self::Postgres(pool) => ingest_with!(pool, batch),
         }
         Ok(Accepted {
+            projects: batch.projects.len(),
             sessions: batch.sessions.len(),
             messages: batch.messages.len(),
             raw_events: batch.raw_events.len(),

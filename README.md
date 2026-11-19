@@ -10,7 +10,7 @@ Claude Code stores conversations as `.jsonl` files under `~/.claude/projects/`. 
 
 | Table | Contents |
 |---|---|
-| `projects` | One row per project slug |
+| `projects` | One row per project slug; with the `upstream` feature also `repo_id` (root commit hash) and `repo_remote` |
 | `sessions` | One row per conversation, with AI-generated title and start time |
 | `messages` | Every message (human and assistant), with token counts and API `message_id` |
 | `raw_events` | Unrecognised event types stored verbatim as JSON, one row per distinct `(session, type, json)` (repeats of an identical line are not counted) |
@@ -117,6 +117,8 @@ claude-archiver --db /srv/archive.db upstream --token-file ~/.config/claude-arch
 claude-archiver --watch 60 --push-url https://archive.example.com --push-token-file ~/.config/claude-archiver-token --origin laptop
 ```
 
+- **Same project or not?** A project slug is only the working-directory path, so it cannot decide that. With the `upstream` feature the archiver records each session's `cwd` and asks git for the repository's **root commit hash** (the same in every clone, fork and worktree, at any path, on any machine); the `origin` URL, with any credentials removed, is stored as a label. The upstream merges projects with the same root commit into one, even when the slugs differ (the first slug seen becomes its name). Projects that **cannot be identified** (path no longer exists, not a git repository, a repository with no commits, a shallow clone, or archived before this feature) are never merged: they are kept per machine as `<origin>:<slug>`. Two different repositories that share a slug stay apart (`-path~<first 8 of the hash>`). When an identity is found later, the already-pushed sessions of that project move to the merged one on the next push.
+- Identity is looked up while a project's session files are archived and it has none yet, so a project that was not a repository (or whose path was missing) when first archived is re-checked the next time one of its sessions changes, or when you run once with `--force`. A root-commit lookup uses `git`, which must be on `PATH`.
 - The schema is created automatically (`migrations_pg/` for PostgreSQL). The server only listens for `POST /api/ingest` (bearer token) and `GET /healthz`.
 - The server speaks plain HTTP and the token and conversations travel in it, so keep `--bind` on loopback and put a TLS reverse proxy in front (for nginx set `client_max_body_size 256m;`). The client warns when `--push-url` is plain `http://` to a non-loopback host.
 - `--origin` (default: the host name) is recorded on sessions, plan revisions and memory revisions so machines can be told apart. It is a label sent by the client; all machines share one token, so it is not authenticated.

@@ -8,6 +8,7 @@
 //! Known gap: a session title or message id that changes on an already-pushed
 //! row is not re-sent until that session gets a new message.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -16,7 +17,9 @@ use tracing::{debug, info};
 
 use crate::db::Db;
 use crate::types::MessageRow;
-use crate::upstream::{Batch, MemoryIn, PROTOCOL_VERSION, PlanIn, RawEventIn, SessionIn};
+use crate::upstream::{
+    Batch, MemoryIn, PROTOCOL_VERSION, PlanIn, ProjectIn, RawEventIn, SessionIn,
+};
 
 const MESSAGES_PER_BATCH: i64 = 200;
 const RAW_EVENTS_PER_BATCH: i64 = 500;
@@ -78,6 +81,9 @@ pub fn default_origin() -> String {
         .or_else(|| std::env::var("HOSTNAME").ok().filter(|s| !s.is_empty()))
         .unwrap_or_else(|| "unknown".to_string())
 }
+
+/// `projects` columns sent upstream: slug, repo_id, repo_remote.
+type ProjectColumns = (String, Option<String>, Option<String>);
 
 /// `sessions` columns sent upstream: id, project, ai_title, cwd, started_at.
 type SessionColumns = (
@@ -176,7 +182,31 @@ pub async fn push_pending(db: &Db, cfg: &PushConfig) -> Result<usize> {
         .await?;
         within_budget(&mut memories, BATCH_BYTES, |m| m.3.len());
 
-        if messages.is_empty() && raw.is_empty() && plans.is_empty() && memories.is_empty() {
+        // Projects whose repository identity the upstream has not seen yet (found
+        // later than their sessions, e.g. after --force) are sent on their own.
+        let pushed: HashMap<String, String> =
+            sqlx::query_as("SELECT slug, repo_id FROM push_projects WHERE target = ?")
+                .bind(target)
+                .fetch_all(db.pool())
+                .await?
+                .into_iter()
+                .collect();
+        let identified: Vec<ProjectColumns> = sqlx::query_as(
+            "SELECT slug, repo_id, repo_remote FROM projects WHERE repo_id IS NOT NULL",
+        )
+        .fetch_all(db.pool())
+        .await?;
+        let unsynced: Vec<ProjectColumns> = identified
+            .into_iter()
+            .filter(|(slug, repo_id, _)| pushed.get(slug) != repo_id.as_ref())
+            .collect();
+
+        if messages.is_empty()
+            && raw.is_empty()
+            && plans.is_empty()
+            && memories.is_empty()
+            && unsynced.is_empty()
+        {
             return Ok(total);
         }
 
@@ -196,17 +226,43 @@ pub async fn push_pending(db: &Db, cfg: &PushConfig) -> Result<usize> {
         .fetch_all(db.pool())
         .await?;
 
+        // The projects of this batch's sessions (identified or not), plus the unsynced.
+        let mut project_slugs: Vec<&str> = session_rows.iter().map(|s| s.1.as_str()).collect();
+        project_slugs.sort_unstable();
+        project_slugs.dedup();
+        let mut project_rows: Vec<ProjectColumns> = sqlx::query_as(
+            "SELECT slug, repo_id, repo_remote FROM projects
+             WHERE slug IN (SELECT value FROM json_each(?))",
+        )
+        .bind(serde_json::to_string(&project_slugs)?)
+        .fetch_all(db.pool())
+        .await?;
+        let newly_synced = unsynced.len();
+        for p in unsynced {
+            if !project_rows.iter().any(|q| q.0 == p.0) {
+                project_rows.push(p);
+            }
+        }
+
         let next = (
             messages.last().map_or(c_msg, |m| m.cursor),
             raw.last().map_or(c_raw, |r| r.0),
             plans.last().map_or(c_plan, |p| p.0),
             memories.last().map_or(c_mem, |m| m.0),
         );
-        let count = messages.len() + raw.len() + plans.len() + memories.len();
+        let count = messages.len() + raw.len() + plans.len() + memories.len() + newly_synced;
 
         let batch = Batch {
             version: PROTOCOL_VERSION,
             origin: cfg.origin.clone(),
+            projects: project_rows
+                .iter()
+                .map(|(slug, repo_id, repo_remote)| ProjectIn {
+                    slug: slug.clone(),
+                    repo_id: repo_id.clone(),
+                    repo_remote: repo_remote.clone(),
+                })
+                .collect(),
             sessions: session_rows
                 .into_iter()
                 .map(|(id, project, ai_title, cwd, started_at)| SessionIn {
@@ -263,6 +319,19 @@ pub async fn push_pending(db: &Db, cfg: &PushConfig) -> Result<usize> {
         }
 
         let mut tx = db.pool().begin().await?;
+        for (slug, repo_id, _) in &project_rows {
+            if let Some(repo_id) = repo_id {
+                sqlx::query(
+                    "INSERT INTO push_projects(target, slug, repo_id) VALUES(?,?,?)
+                     ON CONFLICT(target, slug) DO UPDATE SET repo_id = excluded.repo_id",
+                )
+                .bind(target)
+                .bind(slug)
+                .bind(repo_id)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
         for (kind, last) in [
             ("messages", next.0),
             ("raw_events", next.1),

@@ -20,13 +20,23 @@ use crate::types::MessageRow;
 pub use store::Store;
 
 /// Wire protocol version, bumped on incompatible changes to [`Batch`].
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// Largest request body accepted. One message can carry base64 images, so this
 /// is generous; the client keeps batches around 8 MiB.
 const MAX_BODY_BYTES: usize = 256 * 1024 * 1024;
 
 const MIN_TOKEN_LEN: usize = 16;
+
+/// A client project and, when known, which repository it is. The server merges
+/// projects that share a `repo_id` (root commit hash) and keeps every project
+/// without one separate per origin.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProjectIn {
+    pub slug: String,
+    pub repo_id: Option<String>,
+    pub repo_remote: Option<String>,
+}
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct SessionIn {
@@ -67,6 +77,11 @@ pub struct Batch {
     /// Name of the sending machine. Self-reported (the token is shared), so it
     /// is a label, not an identity.
     pub origin: String,
+    /// Projects the sessions below belong to, plus any whose identity was found
+    /// since the last push. A session whose project is missing here is treated
+    /// as unidentified.
+    #[serde(default)]
+    pub projects: Vec<ProjectIn>,
     #[serde(default)]
     pub sessions: Vec<SessionIn>,
     #[serde(default)]
@@ -81,6 +96,7 @@ pub struct Batch {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Accepted {
+    pub projects: usize,
     pub sessions: usize,
     pub messages: usize,
     pub raw_events: usize,
@@ -136,6 +152,18 @@ async fn ingest(
     }
     if batch.origin.is_empty() || batch.origin.len() > 128 {
         return Err((StatusCode::BAD_REQUEST, "origin must be 1-128 bytes".into()));
+    }
+
+    for p in &batch.projects {
+        let bad = p.slug.is_empty()
+            || p.slug.len() > 1024
+            || p.repo_id
+                .as_deref()
+                .is_some_and(|id| !crate::identity::is_commit_hash(id))
+            || p.repo_remote.as_deref().is_some_and(|r| r.len() > 2048);
+        if bad {
+            return Err((StatusCode::BAD_REQUEST, "invalid project entry".into()));
+        }
     }
 
     match state.store.ingest(&batch).await {

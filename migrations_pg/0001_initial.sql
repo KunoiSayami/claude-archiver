@@ -1,10 +1,16 @@
 -- PostgreSQL schema for the upstream server. Mirrors the SQLite archive
 -- (migrations/0001..0007) so a dashboard/stats port can reuse the same queries.
 -- Timestamps stay TEXT (ISO-8601 as written by Claude Code), like SQLite.
+-- slug is the upstream's own key: the first-seen slug of a repository, or
+-- "<origin>:<slug>" when the repository could not be identified.
+-- repo_id is the repository's root commit hash.
 CREATE TABLE projects (
-    slug TEXT PRIMARY KEY,
-    cwd  TEXT
+    slug        TEXT PRIMARY KEY,
+    cwd         TEXT,
+    repo_id     TEXT,
+    repo_remote TEXT
 );
+CREATE UNIQUE INDEX idx_projects_repo_id ON projects(repo_id) WHERE repo_id IS NOT NULL;
 
 CREATE TABLE sessions (
     id         TEXT PRIMARY KEY,

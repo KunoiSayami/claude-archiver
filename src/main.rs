@@ -1,4 +1,6 @@
 mod db;
+#[cfg(feature = "upstream")]
+mod identity;
 mod parser;
 #[cfg(feature = "upstream")]
 mod push;
@@ -170,6 +172,49 @@ fn default_global_memory_path() -> Result<PathBuf> {
     Ok(home.join(".claude").join("memory"))
 }
 
+/// Remembers the session's working directory and, while the project has no
+/// repository identity yet (or with `--force`), looks it up with git. The
+/// identity is what lets an upstream server recognise the same project on
+/// another machine. Results are cached per directory for one run.
+#[cfg(feature = "upstream")]
+async fn record_identity(
+    db: &Db,
+    slug: &str,
+    session_id: &str,
+    events: &[ParsedEvent],
+    force: bool,
+    cache: &mut std::collections::HashMap<PathBuf, Option<identity::RepoIdentity>>,
+) -> Result<()> {
+    let Some(cwd) = events.iter().find_map(|e| match e {
+        ParsedEvent::Message(row) => row.cwd.as_deref(),
+        _ => None,
+    }) else {
+        return Ok(());
+    };
+    db.upsert_session(session_id, slug, Some(cwd), None).await?;
+    if !force && db.project_has_identity(slug).await? {
+        return Ok(());
+    }
+
+    let dir = PathBuf::from(cwd);
+    let found = match cache.get(&dir) {
+        Some(found) => found.clone(),
+        None => {
+            let probe = dir.clone();
+            let found = tokio::task::spawn_blocking(move || identity::detect(&probe)).await?;
+            cache.insert(dir, found.clone());
+            found
+        }
+    };
+    // A path that has since disappeared must not erase an identity found earlier.
+    if let Some(found) = found {
+        debug!(%slug, repo_id = %found.repo_id, "identified project");
+        db.set_project_identity(slug, &found.repo_id, found.remote.as_deref())
+            .await?;
+    }
+    Ok(())
+}
+
 async fn run_once(
     db: &Db,
     source_path: &PathBuf,
@@ -187,6 +232,8 @@ async fn run_once(
     let mut messages = 0usize;
     let mut changed = false;
     let mut updated_projects: Vec<&str> = Vec::new();
+    #[cfg(feature = "upstream")]
+    let mut identity_cache = std::collections::HashMap::new();
 
     for project in &projects {
         trace!(slug = %project.slug, "processing project");
@@ -233,6 +280,17 @@ async fn run_once(
                 db.upsert_session(&session.session_id, &project.slug, None, Some(ts))
                     .await?;
             }
+
+            #[cfg(feature = "upstream")]
+            record_identity(
+                db,
+                &project.slug,
+                &session.session_id,
+                &events,
+                force,
+                &mut identity_cache,
+            )
+            .await?;
 
             for event in events {
                 match event {

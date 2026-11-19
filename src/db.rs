@@ -77,6 +77,33 @@ impl Db {
         Ok(())
     }
 
+    /// Whether the project already has a repository identity.
+    #[cfg(feature = "upstream")]
+    pub async fn project_has_identity(&self, slug: &str) -> Result<bool> {
+        let row: Option<(Option<String>,)> =
+            sqlx::query_as("SELECT repo_id FROM projects WHERE slug = ?")
+                .bind(slug)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(matches!(row, Some((Some(_),))))
+    }
+
+    #[cfg(feature = "upstream")]
+    pub async fn set_project_identity(
+        &self,
+        slug: &str,
+        repo_id: &str,
+        remote: Option<&str>,
+    ) -> Result<()> {
+        sqlx::query("UPDATE projects SET repo_id = ?, repo_remote = ? WHERE slug = ?")
+            .bind(repo_id)
+            .bind(remote)
+            .bind(slug)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     pub async fn upsert_session(
         &self,
         id: &str,
