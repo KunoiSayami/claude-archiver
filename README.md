@@ -90,7 +90,9 @@ claude-archiver --watch 60 serve           # archive every 60 s and serve the da
 
 With `--watch`, the archive loop (same back-off as watch mode, and the same `--source`, `--project`, `--subagents`, `--force` and `--max-idle-secs` flags) runs in the same process as the server, so the dashboard stays current. Ctrl-C stops both; a failed bind stops the watcher too. Without `--watch`, `serve` only reads the database.
 
-It shows the same deduplicated numbers as `stats`: totals, a daily chart (output, input, cache write or cache read) with a table view, and per-model and per-project tables, for 7/30/90 days or all time. There is no authentication, so keep `--bind` on a loopback address (a warning is logged otherwise). The page is embedded in the binary and loads nothing from the network.
+It shows the same deduplicated numbers as `stats`. Pick what you want to see with the metric chips: **Total input** (input + cache write + cache read, i.e. every token sent to the model), **Output**, and optionally uncached **Input**, **Cache write**, **Cache read** and **Responses**. The choice drives the summary tiles, the line charts and every table's columns. Each selected metric gets its own line chart with a shared time axis and a synchronized hover tooltip (the metrics differ by orders of magnitude, so they are not plotted on one axis). Group by day, week or month; the range can be 7/30/90 days or all time; the per-model and per-project tables have sortable columns. "View as table" shows the charted periods as a table. The selection is kept in the URL hash, so a view can be bookmarked or shared. **Click a point on the chart** (or a date in the table view) to see what happened in that day, week or month: the sessions that used the tokens (AI title, project, time span, selected metrics), a per-project breakdown and, for a single day, an hourly chart. A drilled-down day is part of the URL too (`#…&d=2026-09-18`).
+
+There is no authentication, so keep `--bind` on a loopback address (a warning is logged otherwise). The page is embedded in the binary and loads nothing from the network.
 
 ### Options
 

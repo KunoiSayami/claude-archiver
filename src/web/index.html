@@ -15,9 +15,16 @@
     --grid: #e1e0d9;
     --axis: #c3c2b7;
     --border: rgba(11, 11, 11, 0.10);
-    --series: #2a78d6;
+    --focus: #2a78d6;
     --warn-bg: #fff4d6;
     --warn-ink: #5c4300;
+    /* one fixed colour per metric (colour follows the entity, never its rank) */
+    --c-output: #2a78d6;
+    --c-total_input: #eb6834;
+    --c-input: #1baf7a;
+    --c-cache_creation: #6250d6;
+    --c-cache_read: #e87ba4;
+    --c-responses: #008300;
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -29,62 +36,98 @@
       --grid: #2c2c2a;
       --axis: #383835;
       --border: rgba(255, 255, 255, 0.10);
-      --series: #3987e5;
+      --focus: #3987e5;
       --warn-bg: #3a2f10;
       --warn-ink: #fbe3a0;
+      --c-output: #3987e5;
+      --c-total_input: #d95926;
+      --c-input: #199e70;
+      --c-cache_creation: #9085e9;
+      --c-cache_read: #d55181;
+      --c-responses: #0ca30c;
     }
   }
   * { box-sizing: border-box; }
-  body {
-    margin: 0;
-    background: var(--page);
-    color: var(--ink);
-    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
-  }
+  body { margin: 0; background: var(--page); color: var(--ink);
+         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
   main { max-width: 1100px; margin: 0 auto; padding: 24px 20px 48px; }
   h1 { font-size: 20px; font-weight: 600; margin: 0 0 2px; }
   h2 { font-size: 15px; font-weight: 600; margin: 0; }
   .sub { color: var(--ink-2); margin: 0; }
   header { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: end;
-           justify-content: space-between; margin-bottom: 16px; }
+           justify-content: space-between; margin-bottom: 12px; }
+  .filters { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
   .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px;
          background: var(--surface); padding: 2px; gap: 2px; }
   .seg button { font: inherit; color: var(--ink-2); background: none; border: 0;
                 border-radius: 6px; padding: 5px 12px; cursor: pointer; }
   .seg button:hover { background: var(--grid); }
   .seg button[aria-pressed="true"] { background: var(--grid); color: var(--ink); font-weight: 600; }
-  .seg button:focus-visible, .link:focus-visible { outline: 2px solid var(--series); outline-offset: 1px; }
+  button:focus-visible, input:focus-visible + .chipbox { outline: 2px solid var(--focus); outline-offset: 1px; }
+
+  /* metric picker */
+  .picker { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 16px; }
+  .picker .lbl { color: var(--ink-2); margin-right: 2px; }
+  .chip { position: relative; cursor: pointer; }
+  .chip input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+  .chipbox { display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--border);
+             border-radius: 999px; padding: 4px 12px 4px 10px; background: var(--surface); color: var(--ink-2); }
+  .chip:hover .chipbox { background: var(--grid); }
+  .chip input:checked + .chipbox { color: var(--ink); border-color: var(--axis); font-weight: 600; background: var(--grid); }
+  .sw { display: inline-block; width: 10px; height: 10px; border-radius: 50%; flex: none; }
+  .chip input:not(:checked) + .chipbox .sw { background: transparent !important; box-shadow: inset 0 0 0 2px var(--muted); }
+
   .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
           padding: 16px; margin-bottom: 16px; }
   .banner { background: var(--warn-bg); color: var(--warn-ink); border-radius: 8px;
             padding: 10px 14px; margin-bottom: 16px; }
   .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px;
            margin-bottom: 16px; }
-  .tile { background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
-          padding: 12px 16px; }
-  .tile .label { color: var(--ink-2); }
+  .tile { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px 16px; }
+  .tile .label { color: var(--ink-2); display: flex; align-items: center; gap: 7px; }
   .tile .value { font-size: 26px; font-weight: 600; line-height: 1.2; margin-top: 2px; }
   .chart-head { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center;
-                justify-content: space-between; margin-bottom: 12px; }
-  .chart-head .controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+                justify-content: space-between; margin-bottom: 4px; }
   .link { font: inherit; color: var(--ink-2); background: none; border: 1px solid var(--border);
           border-radius: 8px; padding: 5px 12px; cursor: pointer; }
   .link:hover { background: var(--grid); }
-  #chart { position: relative; }
-  #chart svg { display: block; width: 100%; height: 260px; }
-  #chart text { fill: var(--muted); font-size: 11px; }
+
+  #chartwrap { position: relative; }
+  .panel { margin-top: 10px; }
+  .ph { display: flex; align-items: baseline; gap: 8px; padding-left: 2px; }
+  .ph b { font-weight: 600; }
+  .ph .tot { color: var(--ink-2); margin-left: auto; }
+  .panel svg { display: block; width: 100%; }
+  .panel text { fill: var(--muted); font-size: 11px; }
+  .hint { color: var(--muted); font-size: 12px; margin: 0; }
+  h3 { font-size: 13px; font-weight: 600; color: var(--ink-2); margin: 18px 0 2px; }
+  #panels, #hpanels { cursor: default; }
+  #panels.pick { cursor: pointer; }
+  .keybtn { font: inherit; color: var(--ink); background: none; border: 0; padding: 0; cursor: pointer;
+            text-decoration: underline; text-decoration-color: var(--axis); text-underline-offset: 3px; }
+  .keybtn:hover { text-decoration-color: var(--ink); }
+  .s-title, .s-sub { max-width: 380px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .s-sub { color: var(--muted); font-size: 12px; }
+  .more { margin-top: 10px; }
+  .sumline { margin: 6px 0 0; color: var(--ink-2); }
+  .note { color: var(--muted); font-size: 12px; margin: 10px 0 0; }
   .tip { position: absolute; pointer-events: none; background: var(--surface);
          border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
          box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15); white-space: nowrap; display: none; z-index: 2; }
-  .tip b { display: block; margin-bottom: 2px; }
-  .tip .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%;
-              background: var(--series); margin-right: 6px; }
-  .tip .muted { color: var(--ink-2); }
+  .tip b { display: block; margin-bottom: 4px; }
+  .tip .row { display: flex; align-items: center; gap: 7px; }
+  .tip .row span:last-child { margin-left: auto; padding-left: 14px; font-variant-numeric: tabular-nums; }
+
   table { width: 100%; border-collapse: collapse; margin-top: 8px; }
   th, td { text-align: right; padding: 6px 10px; border-bottom: 1px solid var(--grid); }
-  th { color: var(--ink-2); font-weight: 500; }
+  th { color: var(--ink-2); font-weight: 500; padding: 0; }
+  th > button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 6px 10px;
+                width: 100%; text-align: inherit; }
+  th > button:hover { color: var(--ink); background: var(--grid); }
+  th[aria-sort] { color: var(--ink); font-weight: 600; }
+  th.plain { padding: 6px 10px; }
   th:first-child, td:first-child { text-align: left; }
-  td:not(:first-child), th:not(:first-child) { font-variant-numeric: tabular-nums; }
+  td:not(:first-child) { font-variant-numeric: tabular-nums; }
   td:first-child { max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   tfoot td { font-weight: 600; border-bottom: 0; }
   .scroll { overflow-x: auto; }
@@ -98,36 +141,57 @@
   <header>
     <div>
       <h1>Claude token usage</h1>
-      <p class="sub">Deduplicated per API response. Days are UTC.</p>
+      <p class="sub">Deduplicated per API response. Periods are UTC.</p>
     </div>
-    <div class="seg" id="range" role="group" aria-label="Time range">
-      <button data-days="7">7 days</button>
-      <button data-days="30">30 days</button>
-      <button data-days="90">90 days</button>
-      <button data-days="0">All</button>
+    <div class="filters">
+      <div class="seg" id="range" role="group" aria-label="Time range">
+        <button data-days="7">7 days</button>
+        <button data-days="30">30 days</button>
+        <button data-days="90">90 days</button>
+        <button data-days="0">All</button>
+      </div>
+      <div class="seg" id="gran" role="group" aria-label="Group by period">
+        <button data-g="day">Day</button>
+        <button data-g="week">Week</button>
+        <button data-g="month">Month</button>
+      </div>
     </div>
   </header>
+
+  <div class="picker" id="picker" role="group" aria-label="Metrics to show"></div>
 
   <div id="banner" class="banner" hidden></div>
   <div id="error" class="card err" hidden></div>
 
-  <section class="tiles" id="tiles" aria-label="Totals"></section>
+  <section class="tiles" id="tiles" aria-label="Totals for the selected range"></section>
 
   <section class="card">
     <div class="chart-head">
-      <h2 id="chart-title">Output tokens per day</h2>
-      <div class="controls">
-        <div class="seg" id="metric" role="group" aria-label="Token type">
-          <button data-m="output">Output</button>
-          <button data-m="input">Input</button>
-          <button data-m="cache_creation">Cache write</button>
-          <button data-m="cache_read">Cache read</button>
-        </div>
-        <button class="link" id="view-toggle" aria-pressed="false">View as table</button>
+      <div>
+        <h2 id="chart-title">Usage over time</h2>
+        <p class="hint" id="chart-hint">Click a point to see what happened in that period.</p>
       </div>
+      <button class="link" id="view-toggle" aria-pressed="false">View as table</button>
     </div>
-    <div id="chart"><div class="tip" id="tip"></div><div id="plot"></div></div>
-    <div class="scroll" id="day-table" hidden></div>
+    <div id="chartwrap"><div class="tip" id="tip"></div><div id="panels"></div></div>
+    <p class="note" id="note" hidden>The first and last periods may be partial.</p>
+    <div class="scroll" id="period-table" hidden></div>
+  </section>
+
+  <section class="card" id="detail" hidden>
+    <div class="chart-head">
+      <h2 id="detail-title"></h2>
+      <button class="link" id="detail-close">Close</button>
+    </div>
+    <p class="sumline" id="detail-sum"></p>
+    <div id="hour-block" hidden>
+      <h3>By hour (UTC)</h3>
+      <div id="hwrap" class="cw" style="position:relative"><div class="tip" id="htip"></div><div id="hpanels"></div></div>
+    </div>
+    <h3>Sessions</h3>
+    <div class="scroll" id="sess-table"></div>
+    <h3>Projects</h3>
+    <div class="scroll" id="dproj-table"></div>
   </section>
 
   <section class="card">
@@ -143,13 +207,24 @@
 
 <script>
 "use strict";
-const COLS = [
-  ["responses", "Responses"], ["input", "Input"], ["cache_creation", "Cache write"],
-  ["cache_read", "Cache read"], ["output", "Output"],
+const METRICS = [
+  { k: "total_input", label: "Total input", hint: "Input + cache write + cache read: every token sent to the model" },
+  { k: "output", label: "Output", hint: "Tokens the model generated" },
+  { k: "input", label: "Input (uncached)", hint: "Input tokens that were neither written to nor read from the cache" },
+  { k: "cache_creation", label: "Cache write", hint: "Tokens written to the prompt cache" },
+  { k: "cache_read", label: "Cache read", hint: "Tokens served from the prompt cache" },
+  { k: "responses", label: "Responses", hint: "API responses (one per model turn)" },
 ];
-const METRIC_LABEL = { output: "Output", input: "Input", cache_creation: "Cache write", cache_read: "Cache read" };
-const state = { days: 30, metric: "output", table: false, day: [] };
+const BY_K = Object.fromEntries(METRICS.map((m) => [m.k, m]));
+const FIELDS = ["responses", "input", "cache_creation", "cache_read", "output", "total_input"];
+const DEFAULTS = { m: "total_input,output", g: "day", r: "30" };
+
+const state = { days: 30, gran: "day", metrics: ["total_input", "output"], table: false,
+                raw: { day: [], model: [], project: [] }, buckets: [], prefix: "",
+                sort: { model: null, project: null, sess: null, dproj: null },
+                detail: null, detailData: null, showAll: false };
 const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
 const full = (n) => Math.round(n).toLocaleString("en-US");
 const trim = (x) => (x >= 100 ? x.toFixed(0) : x >= 10 ? x.toFixed(1) : x.toFixed(2)).replace(/\.0+$|(\.\d*?)0+$/, "$1");
@@ -160,161 +235,399 @@ function compact(n) {
   if (a >= 1e4) return trim(n / 1e3) + "K";
   return full(n);
 }
-const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const selected = () => METRICS.filter((m) => state.metrics.includes(m.k));
 
-function sinceDate() {
-  if (!state.days) return "";
-  return new Date(Date.now() - state.days * 864e5).toISOString().slice(0, 10);
+// ── state in the URL hash (shareable) with localStorage as the fallback ──────
+function readState() {
+  let p = new URLSearchParams(location.hash.slice(1));
+  if (!p.has("m")) { try { p = new URLSearchParams(localStorage.getItem("usage-view") || ""); } catch (_) {} }
+  const ms = (p.get("m") || DEFAULTS.m).split(",").filter((k) => BY_K[k]);
+  state.metrics = ms.length ? ms : DEFAULTS.m.split(",");
+  state.gran = ["day", "week", "month"].includes(p.get("g")) ? p.get("g") : DEFAULTS.g;
+  const r = +(p.get("r") ?? DEFAULTS.r);
+  state.days = [0, 7, 30, 90].includes(r) ? r : 30;
+  const d = new URLSearchParams(location.hash.slice(1)).get("d");   // a drill-down is only ever shared via the hash
+  state.detail = d && /^\d{4}-\d\d-\d\d$/.test(d) ? d : null;
+}
+function writeState() {
+  const view = new URLSearchParams({ m: state.metrics.join(","), g: state.gran, r: String(state.days) }).toString();
+  history.replaceState(null, "", "#" + view + (state.detail ? "&d=" + state.detail : ""));
+  try { localStorage.setItem("usage-view", view); } catch (_) {}
 }
 
-async function fetchStats(by) {
-  const q = new URLSearchParams({ by });
-  const since = sinceDate();
-  if (since) q.set("since", since);
-  const res = await fetch("/api/stats?" + q);
-  if (!res.ok) throw new Error(`/api/stats?by=${by} returned ${res.status}`);
+// ── data ─────────────────────────────────────────────────────────────────────
+function withTotals(r) { return { ...r, total_input: r.input + r.cache_creation + r.cache_read }; }
+function sinceDate() { return state.days ? new Date(Date.now() - state.days * 864e5).toISOString().slice(0, 10) : ""; }
+
+async function fetchJson(path, params) {
+  const res = await fetch(path + "?" + new URLSearchParams(params));
+  if (!res.ok) throw new Error(`${path} returned ${res.status}`);
   return res.json();
 }
-
-function sum(rows, k) { return rows.reduce((t, r) => t + r[k], 0); }
-
-function renderTiles(rows) {
-  const items = [["Responses", "responses"], ["Output", "output"], ["Input", "input"],
-                 ["Cache write", "cache_creation"], ["Cache read", "cache_read"]];
-  $("#tiles").innerHTML = items.map(([label, k]) => {
-    const v = sum(rows, k);
-    return `<div class="tile"><div class="label">${label}</div><div class="value" title="${full(v)}">${compact(v)}</div></div>`;
-  }).join("");
+function fetchStats(by) {
+  const since = sinceDate();
+  return fetchJson("/api/stats", since ? { by, since } : { by });
 }
 
-function renderTable(rows, firstHeader, keyFmt) {
-  if (!rows.length) return `<div class="empty">No data in this range.</div>`;
-  const head = COLS.map(([, l]) => `<th>${l}</th>`).join("");
-  const body = rows.map((r) =>
-    `<tr><td title="${esc(r.key)}">${esc(keyFmt ? keyFmt(r.key) : r.key)}</td>` +
-    COLS.map(([k]) => `<td>${full(r[k])}</td>`).join("") + `</tr>`).join("");
-  const foot = `<tr><td>Total</td>${COLS.map(([k]) => `<td>${full(sum(rows, k))}</td>`).join("")}</tr>`;
-  return `<table><thead><tr><th>${firstHeader}</th>${head}</tr></thead><tbody>${body}</tbody><tfoot>${foot}</tfoot></table>`;
+const sum = (rows, k) => rows.reduce((t, r) => t + r[k], 0);
+const iso = (d) => d.toISOString().slice(0, 10);
+const utc = (key) => new Date(key + "T00:00:00Z");
+
+function bucketKey(day, gran) {
+  if (gran === "day") return day;
+  const d = utc(day);
+  if (gran === "month") return day.slice(0, 7) + "-01";
+  return iso(new Date(d.getTime() - ((d.getUTCDay() + 6) % 7) * 864e5)); // Monday
+}
+function nextKey(key, gran) {
+  const d = utc(key);
+  if (gran === "day") return iso(new Date(d.getTime() + 864e5));
+  if (gran === "week") return iso(new Date(d.getTime() + 7 * 864e5));
+  return iso(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1)));
+}
+function bucketLabel(key, gran) {
+  return gran === "month" ? key.slice(0, 7) : gran === "hour" ? key.slice(11, 13) + ":00" : key.slice(5);
+}
+function bucketTitle(key, gran) {
+  return gran === "day" ? key : gran === "week" ? "Week of " + key : gran === "hour" ? key.slice(0, 10) + " " + key.slice(11, 13) + ":00 UTC" : key.slice(0, 7);
 }
 
-function commonPrefix(keys) {
-  if (keys.length < 2) return "";
-  let p = keys[0];
-  for (const k of keys) while (!k.startsWith(p)) p = p.slice(0, -1);
-  const i = p.lastIndexOf("-");
-  return i > 0 ? p.slice(0, i + 1) : "";
-}
-
-// Fill days with no usage so the x axis is continuous.
-function fillDays(rows) {
-  if (!rows.length) return [];
-  const byKey = new Map(rows.map((r) => [r.key, r]));
+// Group the daily rows into periods and fill empty periods so the x axis is continuous.
+function buildBuckets() {
+  const map = new Map();
+  for (const r of state.raw.day) {
+    const k = bucketKey(r.key, state.gran);
+    const b = map.get(k) || { key: k, responses: 0, input: 0, cache_creation: 0, cache_read: 0, output: 0, total_input: 0 };
+    for (const f of FIELDS) b[f] += r[f];
+    map.set(k, b);
+  }
+  const keys = [...map.keys()].sort();
   const out = [];
-  const end = new Date(rows[rows.length - 1].key + "T00:00:00Z");
-  for (let d = new Date(rows[0].key + "T00:00:00Z"); d <= end; d = new Date(d.getTime() + 864e5)) {
-    const key = d.toISOString().slice(0, 10);
-    out.push(byKey.get(key) || { key, responses: 0, input: 0, cache_creation: 0, cache_read: 0, output: 0 });
+  if (!keys.length) return out;
+  for (let k = keys[0]; k <= keys[keys.length - 1]; k = nextKey(k, state.gran)) {
+    out.push(map.get(k) || { key: k, responses: 0, input: 0, cache_creation: 0, cache_read: 0, output: 0, total_input: 0 });
   }
   return out;
 }
 
+// ── metric picker, tiles ─────────────────────────────────────────────────────
+function renderPicker() {
+  $("#picker").innerHTML = `<span class="lbl">Show</span>` + METRICS.map((m) =>
+    `<label class="chip" title="${esc(m.hint)}"><input type="checkbox" value="${m.k}"${state.metrics.includes(m.k) ? " checked" : ""}>` +
+    `<span class="chipbox"><span class="sw" style="background:var(--c-${m.k})"></span>${esc(m.label)}</span></label>`).join("");
+}
+
+function renderTiles() {
+  const ms = selected();
+  $("#tiles").innerHTML = ms.length ? ms.map((m) => {
+    const v = sum(state.raw.model, m.k);
+    return `<div class="tile" title="${esc(m.hint)}"><div class="label"><span class="sw" style="background:var(--c-${m.k})"></span>${esc(m.label)}</div>` +
+           `<div class="value" title="${full(v)}">${compact(v)}</div></div>`;
+  }).join("") : "";
+}
+
+// ── tables ───────────────────────────────────────────────────────────────────
+// Longest "-"-terminated prefix shared by at least 80% of the keys, so a few outlier
+// project paths don't stop the common directory from being stripped.
+function commonPrefix(keys) {
+  if (keys.length < 3) return "";
+  const counts = new Map();
+  for (const k of keys) {
+    for (let i = k.indexOf("-", 1); i !== -1; i = k.indexOf("-", i + 1)) {
+      const p = k.slice(0, i + 1);
+      counts.set(p, (counts.get(p) || 0) + 1);
+    }
+  }
+  let best = "";
+  for (const [p, c] of counts) if (c >= keys.length * 0.8 && p.length > best.length) best = p;
+  return best;
+}
+
+// `allMetrics`: show every metric column regardless of the chip selection.
+function tableHtml(rows, { first, keyFmt, id, firstHtml, tip, limit, expanded, allMetrics }) {
+  const ms = allMetrics ? METRICS : selected();
+  if (!rows.length) return `<div class="empty">No data in this range.</div>`;
+  if (!ms.length) return `<div class="empty">Pick at least one metric above.</div>`;
+  let list = rows;
+  let sortHead = null;
+  if (id) {
+    const cur = state.sort[id];
+    const valid = cur && ms.some((m) => m.k === cur.k);
+    const k = valid ? cur.k : ms[0].k;
+    const dir = valid ? cur.dir : -1;
+    sortHead = { k, dir };
+    list = [...rows].sort((a, b) => (a[k] - b[k]) * dir);
+  }
+  const head = ms.map((m) => {
+    if (!id) return `<th class="plain">${esc(m.label)}</th>`;
+    const on = sortHead.k === m.k;
+    const arrow = on ? (sortHead.dir < 0 ? " ↓" : " ↑") : "";
+    return `<th${on ? ` aria-sort="${sortHead.dir < 0 ? "descending" : "ascending"}"` : ""}>` +
+           `<button data-table="${id}" data-sort="${m.k}" title="Sort by ${esc(m.label)}">${esc(m.label)}${arrow}</button></th>`;
+  }).join("");
+  const shown = limit && !expanded && list.length > limit ? list.slice(0, limit) : list;
+  const body = shown.map((r) =>
+    `<tr><td title="${esc(tip ? tip(r) : r.key)}">${firstHtml ? firstHtml(r) : esc(keyFmt ? keyFmt(r.key) : r.key)}</td>` +
+    ms.map((m) => `<td>${full(r[m.k])}</td>`).join("") + `</tr>`).join("");
+  const foot = `<tr><td>Total</td>${ms.map((m) => `<td>${full(sum(rows, m.k))}</td>`).join("")}</tr>`;
+  const more = limit && rows.length > limit
+    ? `<div class="more"><button class="link" data-showall="1">${expanded ? `Show top ${limit}` : `Show all ${rows.length}`}</button></div>` : "";
+  return `<table><thead><tr><th class="plain">${first}</th>${head}</tr></thead><tbody>${body}</tbody><tfoot>${foot}</tfoot></table>${more}`;
+}
+
+function renderTables() {
+  state.prefix = commonPrefix(state.raw.project.map((r) => r.key));
+  const short = (k) => (k.startsWith(state.prefix) ? k.slice(state.prefix.length) : k) || k;
+  $("#model-table").innerHTML = tableHtml(state.raw.model, { first: "Model", id: "model" });
+  $("#project-table").innerHTML = tableHtml(state.raw.project, { first: "Project", id: "project", keyFmt: short });
+  const label = { day: "Day", week: "Week starting", month: "Month" }[state.gran];
+  $("#period-table").innerHTML = tableHtml([...state.buckets].reverse(), {
+    first: label,
+    firstHtml: (r) => `<button class="keybtn" data-detail="${r.key}" title="Show what happened">${state.gran === "month" ? r.key.slice(0, 7) : r.key}</button>`,
+    tip: (r) => r.key,
+  });
+  renderDetailTables();
+}
+
+// ── line charts: one panel per metric (scales differ by orders of magnitude) ─
 function niceStep(v) {
   const e = Math.pow(10, Math.floor(Math.log10(v)));
   const f = v / e;
   return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * e;
 }
 
-function barPath(x, y, w, h, r) {
-  r = Math.min(r, w / 2, h);
-  return `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}Z`;
+const UNIT = { day: "day", week: "week", month: "month", hour: "hour" };
+
+// One chart = one panel per selected metric over `ctx.data`. Used for the main
+// time series (clickable) and for the hourly breakdown of a drilled-down day.
+function makeChart(rootSel, tipSel, onPick) {
+  const ctx = { root: $(rootSel), tip: $(tipSel), data: [], gran: "day", sel: null, geom: null, onPick };
+  ctx.root.addEventListener("pointermove", (e) => showTip(ctx, e));
+  ctx.root.addEventListener("pointerleave", () => hideTip(ctx));
+  if (onPick) {
+    ctx.root.classList.add("pick");
+    ctx.root.addEventListener("click", (e) => { const i = indexAt(ctx, e); if (i >= 0) onPick(ctx.data[i].key); });
+  }
+  new ResizeObserver(() => { if (ctx.geom && ctx.root.offsetParent) drawChart(ctx); }).observe(ctx.root.parentElement);
+  return ctx;
 }
 
-let geom = null;
-function renderChart() {
-  const m = state.metric;
-  $("#chart-title").textContent = `${METRIC_LABEL[m]} tokens per day`;
-  const days = state.day;
-  const plot = $("#plot");
-  if (!days.length) { plot.innerHTML = `<div class="empty">No data in this range.</div>`; geom = null; return; }
+function drawChart(ctx) {
+  const ms = selected(), data = ctx.data, root = ctx.root, unit = UNIT[ctx.gran];
+  if (!data.length) { root.innerHTML = `<div class="empty">No data in this range.</div>`; ctx.geom = null; return; }
+  if (!ms.length) { root.innerHTML = `<div class="empty">Pick at least one metric above.</div>`; ctx.geom = null; return; }
 
-  const W = Math.max(plot.clientWidth, 320), H = 260;
-  const L = 48, R = 8, T = 10, B = 24;
-  const pw = W - L - R, ph = H - T - B;
-  const max = Math.max(...days.map((d) => d[m]), 1);
-  const step = niceStep(max / 4);
-  const top = Math.ceil(max / step) * step;
-  const slot = pw / days.length;
-  const bw = Math.max(1.5, Math.min(24, slot - 2));
-  const yOf = (v) => T + ph - (v / top) * ph;
+  const W = Math.max(root.clientWidth, 320);
+  const L = 56, R = 14, T = 8, PH = 120;
+  const pw = W - L - R, n = data.length;
+  const xOf = (i) => (n === 1 ? L + pw / 2 : L + (i / (n - 1)) * pw);
+  const selIdx = ctx.sel ? data.findIndex((d) => d.key === ctx.sel) : -1;
+  ctx.geom = { L, pw, n, W, panels: [] };
 
-  let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${METRIC_LABEL[m]} tokens per day, bar chart. A table view is available.">`;
-  for (let v = 0; v <= top + step / 2; v += step) {
-    const y = yOf(v);
-    svg += `<line x1="${L}" x2="${W - R}" y1="${y}" y2="${y}" stroke="${v === 0 ? "var(--axis)" : "var(--grid)"}" stroke-width="1"/>`;
-    svg += `<text x="${L - 6}" y="${y + 4}" text-anchor="end">${compact(v)}</text>`;
-  }
-  svg += `<rect id="hov" x="0" y="${T}" width="${slot}" height="${ph}" fill="var(--muted)" opacity="0.12" visibility="hidden"/>`;
-  days.forEach((d, i) => {
-    const h = (d[m] / top) * ph;
-    if (h <= 0) return;
-    const x = L + i * slot + (slot - bw) / 2;
-    svg += `<path d="${barPath(x, T + ph - h, bw, h, 4)}" fill="var(--series)"/>`;
+  let html = "";
+  ms.forEach((m, pi) => {
+    const last = pi === ms.length - 1;
+    const H = T + PH + (last ? 22 : 6);
+    const max = Math.max(...data.map((d) => d[m.k]), 1);
+    const step = niceStep(max / 3);
+    const top = Math.ceil(max / step) * step;
+    const yOf = (v) => T + PH - (v / top) * PH;
+    ctx.geom.panels.push({ k: m.k, yOf });
+
+    let svg = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="${esc(m.label)} per ${unit}, line chart. A table view is available.">`;
+    for (let v = 0; v <= top + step / 2; v += step) {
+      const y = yOf(v);
+      svg += `<line x1="${L}" x2="${W - R}" y1="${y}" y2="${y}" stroke="${v === 0 ? "var(--axis)" : "var(--grid)"}" stroke-width="1"/>`;
+      svg += `<text x="${L - 6}" y="${y + 4}" text-anchor="end">${compact(v)}</text>`;
+    }
+    if (selIdx >= 0) {
+      const sx = xOf(selIdx);
+      svg += `<line x1="${sx}" x2="${sx}" y1="${T}" y2="${T + PH}" stroke="var(--ink-2)" stroke-width="1.5"/>`;
+    }
+    const pts = data.map((d, i) => `${xOf(i).toFixed(1)},${yOf(d[m.k]).toFixed(1)}`);
+    if (n > 1) svg += `<polyline points="${pts.join(" ")}" fill="none" stroke="var(--c-${m.k})" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+    const [lx, ly] = pts[n - 1].split(",");
+    svg += `<circle cx="${lx}" cy="${ly}" r="4" fill="var(--c-${m.k})" stroke="var(--surface)" stroke-width="2"/>`;
+    if (selIdx >= 0) {
+      const [sx, sy] = pts[selIdx].split(",");
+      svg += `<circle cx="${sx}" cy="${sy}" r="5" fill="var(--c-${m.k})" stroke="var(--ink)" stroke-width="2"/>`;
+    }
+    svg += `<line class="cross" y1="${T}" y2="${T + PH}" stroke="var(--muted)" stroke-width="1" visibility="hidden"/>`;
+    svg += `<circle class="pt" r="4" fill="var(--c-${m.k})" stroke="var(--surface)" stroke-width="2" visibility="hidden"/>`;
+    if (last) {
+      const labels = Math.min(6, n);
+      for (let k = 0; k < labels; k++) {
+        const i = labels === 1 ? 0 : Math.round((k * (n - 1)) / (labels - 1));
+        const anchor = i === 0 && n > 1 ? "start" : i === n - 1 && n > 1 ? "end" : "middle";
+        const x = i === 0 && n > 1 ? L : i === n - 1 && n > 1 ? W - R : xOf(i);
+        svg += `<text x="${x}" y="${H - 6}" text-anchor="${anchor}">${bucketLabel(data[i].key, ctx.gran)}</text>`;
+      }
+    }
+    svg += `</svg>`;
+    const total = sum(data, m.k);
+    html += `<div class="panel"><div class="ph"><span class="sw" style="background:var(--c-${m.k})"></span><b>${esc(m.label)}</b>` +
+            `<span class="tot" title="${full(total)}">${compact(total)} in range</span></div>${svg}</div>`;
   });
-  const labels = Math.min(6, days.length);
-  for (let k = 0; k < labels; k++) {
-    const i = labels === 1 ? 0 : Math.round((k * (days.length - 1)) / (labels - 1));
-    const anchor = i === 0 ? "start" : i === days.length - 1 ? "end" : "middle";
-    const x = i === 0 ? L : i === days.length - 1 ? W - R : L + i * slot + slot / 2;
-    svg += `<text x="${x}" y="${H - 6}" text-anchor="${anchor}">${days[i].key.slice(5)}</text>`;
-  }
-  svg += `</svg>`;
-  plot.innerHTML = svg;
-  geom = { L, T, slot, ph, W };
+  root.innerHTML = html;
 }
 
-function showTip(ev) {
-  if (!geom) return;
-  const box = $("#plot").getBoundingClientRect();
-  const x = ev.clientX - box.left;
-  const i = Math.floor((x - geom.L) / geom.slot);
-  const tip = $("#tip"), hov = $("#hov");
-  if (i < 0 || i >= state.day.length) { hideTip(); return; }
-  const d = state.day[i], m = state.metric;
-  hov.setAttribute("x", geom.L + i * geom.slot);
-  hov.setAttribute("visibility", "visible");
-  tip.innerHTML = `<b>${d.key}</b><div><span class="dot"></span>${METRIC_LABEL[m]}: ${full(d[m])}</div>` +
-                  `<div class="muted">${full(d.responses)} responses</div>`;
+// Index of the period under the pointer, or -1 when outside the plot area.
+function indexAt(ctx, ev) {
+  const g = ctx.geom, svg = ctx.root.querySelector("svg");
+  if (!g || !svg) return -1;
+  const box = svg.getBoundingClientRect();
+  const x = ((ev.clientX - box.left) / box.width) * g.W;           // viewBox units
+  if (x < g.L - 8 || x > g.L + g.pw + 8) return -1;
+  return g.n === 1 ? 0 : Math.min(g.n - 1, Math.max(0, Math.round(((x - g.L) / g.pw) * (g.n - 1))));
+}
+
+function showTip(ctx, ev) {
+  const i = indexAt(ctx, ev);
+  if (i < 0) { hideTip(ctx); return; }
+  const g = ctx.geom, d = ctx.data[i];
+  const px = g.n === 1 ? g.L + g.pw / 2 : g.L + (i / (g.n - 1)) * g.pw;
+  const svgs = ctx.root.querySelectorAll("svg");
+  g.panels.forEach((p, pi) => {
+    const c = svgs[pi].querySelector(".cross"), dot = svgs[pi].querySelector(".pt");
+    c.setAttribute("x1", px); c.setAttribute("x2", px); c.setAttribute("visibility", "visible");
+    dot.setAttribute("cx", px); dot.setAttribute("cy", p.yOf(d[p.k])); dot.setAttribute("visibility", "visible");
+  });
+  const tip = ctx.tip;
+  tip.innerHTML = `<b>${esc(bucketTitle(d.key, ctx.gran))}</b>` + selected().map((m) =>
+    `<div class="row"><span class="sw" style="background:var(--c-${m.k})"></span><span>${esc(m.label)}</span><span>${full(d[m.k])}</span></div>`).join("") +
+    (ctx.onPick ? `<div class="hint" style="margin-top:4px">Click for details</div>` : "");
   tip.style.display = "block";
-  const tw = tip.offsetWidth;
-  const left = Math.min(Math.max(x + 14, 0), box.width - tw);
-  tip.style.left = left + "px";
-  tip.style.top = "4px";
+  const wrap = tip.parentElement.getBoundingClientRect();
+  const left = ev.clientX - wrap.left + 16;
+  tip.style.left = Math.max(0, Math.min(left, wrap.width - tip.offsetWidth)) + "px";
+  const above = ev.clientY - wrap.top - tip.offsetHeight - 12;
+  tip.style.top = (above < 0 ? ev.clientY - wrap.top + 16 : above) + "px";
 }
-function hideTip() {
-  $("#tip").style.display = "none";
-  const hov = $("#hov");
-  if (hov) hov.setAttribute("visibility", "hidden");
-}
-
-function renderDayTable() {
-  const rows = [...state.day].reverse();
-  $("#day-table").innerHTML = renderTable(rows, "Day");
+function hideTip(ctx) {
+  ctx.tip.style.display = "none";
+  ctx.root.querySelectorAll(".cross, .pt").forEach((e) => e.setAttribute("visibility", "hidden"));
 }
 
+const mainChart = makeChart("#panels", "#tip", (key) => pickPeriod(key));
+const hourChart = makeChart("#hpanels", "#htip", null);
+
+// ── drill-down: what happened in one day / week / month ─────────────────────
+function pickPeriod(key) {
+  state.detail = key;
+  state.detailData = null;
+  state.showAll = false;
+  mainChart.sel = key;
+  if (!state.table) drawChart(mainChart);
+  writeState();
+  loadDetail(true);
+}
+function closeDetail() {
+  state.detail = null; state.detailData = null;
+  mainChart.sel = null;
+  if (!state.table) drawChart(mainChart);
+  $("#detail").hidden = true;
+  writeState();
+}
+
+async function loadDetail(scroll) {
+  const key = state.detail;
+  if (!key) { $("#detail").hidden = true; return; }
+  const gran = state.gran, to = nextKey(key, gran);
+  $("#detail").hidden = false;
+  $("#detail-title").textContent = bucketTitle(key, gran);
+  $("#detail-sum").textContent = "Loading…";
+  if (scroll) $("#detail").scrollIntoView({ behavior: "smooth", block: "start" });
+  try {
+    const range = { since: key, until: to };
+    const [sessions, projects, hours] = await Promise.all([
+      fetchJson("/api/sessions", range),
+      fetchJson("/api/stats", { by: "project", ...range }),
+      gran === "day" ? fetchJson("/api/stats", { by: "hour", ...range }) : null,
+    ]);
+    if (state.detail !== key) return;                              // user moved on meanwhile
+    state.detailData = {
+      sessions: sessions.map(withTotals).map((r) => ({ ...r, key: r.session_id })),
+      projects: projects.rows.map(withTotals),
+      hours: hours ? hours.rows.map(withTotals) : null,
+    };
+    renderDetail();
+  } catch (e) {
+    $("#detail-sum").textContent = "Could not load details: " + e.message;
+  }
+}
+
+function hhmm(ts) { return ts.slice(11, 16); }
+function span(r) {
+  const same = r.first_ts.slice(0, 10) === r.last_ts.slice(0, 10);
+  return same && state.gran === "day" ? `${hhmm(r.first_ts)}–${hhmm(r.last_ts)} UTC`
+       : `${r.first_ts.slice(5, 10)} ${hhmm(r.first_ts)} → ${r.last_ts.slice(5, 10)} ${hhmm(r.last_ts)} UTC`;
+}
+
+function renderDetailTables() {
+  const dd = state.detailData;
+  if (!dd) return;
+  const short = (k) => (k.startsWith(state.prefix) ? k.slice(state.prefix.length) : k) || k;
+  $("#sess-table").innerHTML = tableHtml(dd.sessions, {
+    first: "Session", id: "sess", limit: 25, expanded: state.showAll, allMetrics: true,
+    tip: (r) => `${r.title || "(untitled)"}\n${r.project}\n${r.session_id}`,
+    firstHtml: (r) => `<div class="s-title">${esc(r.title || "(untitled)")}</div><div class="s-sub">${esc(short(r.project))} · ${span(r)}</div>`,
+  });
+  $("#dproj-table").innerHTML = tableHtml(dd.projects, { first: "Project", id: "dproj", keyFmt: short, allMetrics: true });
+}
+
+function renderDetail() {
+  const dd = state.detailData;
+  if (!state.detail || !dd) return;
+  const resp = sum(dd.projects, "responses");
+  const note = dd.sessions.length >= 500 ? " (top 500 shown)" : "";
+  $("#detail-sum").innerHTML = `${full(resp)} responses in ${full(dd.sessions.length)} sessions${note} · ` +
+    `Total input <b>${compact(sum(dd.projects, "total_input"))}</b> · Output <b>${compact(sum(dd.projects, "output"))}</b>`;
+  $("#hour-block").hidden = !dd.hours;
+  if (dd.hours) {
+    const day = state.detail, byKey = new Map(dd.hours.map((r) => [r.key, r]));
+    hourChart.gran = "hour";
+    hourChart.data = Array.from({ length: 24 }, (_, h) => {
+      const key = `${day}T${String(h).padStart(2, "0")}`;
+      return byKey.get(key) || { key, responses: 0, input: 0, cache_creation: 0, cache_read: 0, output: 0, total_input: 0 };
+    });
+    drawChart(hourChart);
+  }
+  renderDetailTables();
+}
+
+// ── orchestration ────────────────────────────────────────────────────────────
+function renderMain() {
+  $("#chart-title").textContent = `Usage per ${UNIT[state.gran]}`;
+  $("#note").hidden = state.gran === "day" || state.table;
+  mainChart.data = state.buckets;
+  mainChart.gran = state.gran;
+  mainChart.sel = state.detail;
+  drawChart(mainChart);
+}
 function applyView() {
-  $("#chart").hidden = state.table;
-  $("#day-table").hidden = !state.table;
+  $("#chartwrap").hidden = state.table;
+  $("#chart-hint").hidden = state.table;
+  $("#period-table").hidden = !state.table;
   $("#view-toggle").setAttribute("aria-pressed", state.table);
   $("#view-toggle").textContent = state.table ? "View as chart" : "View as table";
-  $("#metric").hidden = state.table;
-  if (!state.table) renderChart();
+  if (state.table) $("#note").hidden = true; else renderMain();
 }
-
 function markPressed() {
   document.querySelectorAll("#range button").forEach((b) => b.setAttribute("aria-pressed", +b.dataset.days === state.days));
-  document.querySelectorAll("#metric button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.m === state.metric));
+  document.querySelectorAll("#gran button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.g === state.gran));
+}
+function renderAll() {
+  markPressed();
+  renderPicker();
+  renderTiles();
+  state.buckets = buildBuckets();
+  renderTables();
+  applyView();
+  if (state.detailData) renderDetail();      // columns / hourly panels follow the metric selection
+  writeState();
 }
 
+let firstLoad = true;
 async function load() {
   markPressed();
   try {
@@ -325,16 +638,12 @@ async function load() {
     banner.hidden = !missing;
     if (missing) {
       banner.textContent = `${full(missing)} old rows have no message id, so totals are probably too high. ` +
-        `Run \`claude-archiver --force\` and \`claude-archiver backfill-message-ids\` (see the README).`;
+        "Run `claude-archiver --force` and `claude-archiver backfill-message-ids` (see the README).";
     }
-    state.day = fillDays(day.rows);
-    renderTiles(model.rows);
-    const byOutput = (a, b) => b.output - a.output;
-    $("#model-table").innerHTML = renderTable([...model.rows].sort(byOutput), "Model");
-    const prefix = commonPrefix(project.rows.map((r) => r.key));
-    $("#project-table").innerHTML = renderTable([...project.rows].sort(byOutput), "Project", (k) => k.slice(prefix.length) || k);
-    renderDayTable();
-    applyView();
+    state.raw = { day: day.rows.map(withTotals), model: model.rows.map(withTotals), project: project.rows.map(withTotals) };
+    renderAll();
+    if (firstLoad && state.detail) loadDetail(false);   // opened from a shared link
+    firstLoad = false;
   } catch (e) {
     const el = $("#error");
     el.hidden = false;
@@ -344,16 +653,40 @@ async function load() {
 
 $("#range").addEventListener("click", (e) => {
   const b = e.target.closest("button"); if (!b) return;
-  state.days = +b.dataset.days; load();
+  state.days = +b.dataset.days; writeState(); load();
 });
-$("#metric").addEventListener("click", (e) => {
+$("#gran").addEventListener("click", (e) => {
   const b = e.target.closest("button"); if (!b) return;
-  state.metric = b.dataset.m; markPressed(); renderChart();
+  state.gran = b.dataset.g;
+  state.detail = null; state.detailData = null; $("#detail").hidden = true;   // a day key means nothing as a week
+  renderAll();
 });
+$("#picker").addEventListener("change", (e) => {
+  const order = METRICS.map((m) => m.k);
+  const on = new Set(state.metrics);
+  e.target.checked ? on.add(e.target.value) : on.delete(e.target.value);
+  state.metrics = order.filter((k) => on.has(k));
+  renderAll();
+});
+document.addEventListener("click", (e) => {
+  const sort = e.target.closest("button[data-sort]");
+  if (sort) {
+    const id = sort.dataset.table, k = sort.dataset.sort, cur = state.sort[id];
+    state.sort[id] = { k, dir: cur && cur.k === k ? -cur.dir : -1 };
+    renderTables();
+    return;
+  }
+  const pick = e.target.closest("button[data-detail]");
+  if (pick) { pickPeriod(pick.dataset.detail); return; }
+  if (e.target.closest("button[data-showall]")) {
+    state.showAll = !state.showAll;
+    renderDetailTables();
+  }
+});
+$("#detail-close").addEventListener("click", closeDetail);
 $("#view-toggle").addEventListener("click", () => { state.table = !state.table; applyView(); });
-$("#plot").addEventListener("pointermove", showTip);
-$("#plot").addEventListener("pointerleave", hideTip);
-new ResizeObserver(() => { if (!state.table) renderChart(); }).observe($("#chart"));
+
+readState();
 load();
 </script>
 </body>
