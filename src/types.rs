@@ -154,8 +154,10 @@ pub struct MessageRow {
 
 // ── Token stats ───────────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+#[derive(Debug, Default, Clone, Copy, clap::ValueEnum, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum StatsGroup {
+    #[default]
     Model,
     Day,
     Project,
@@ -175,7 +177,7 @@ impl StatsGroup {
     }
 }
 
-#[derive(Debug, sqlx::FromRow)]
+#[derive(Debug, sqlx::FromRow, Serialize)]
 pub struct StatsRow {
     key: String,
     responses: i64,

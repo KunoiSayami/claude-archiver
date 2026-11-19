@@ -6,6 +6,7 @@ use std::str::FromStr;
 
 use crate::types::{MessageRow, StatsGroup, StatsRow};
 
+#[derive(Clone)]
 pub struct Db {
     pool: SqlitePool,
 }

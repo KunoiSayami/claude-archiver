@@ -77,6 +77,20 @@ Rows archived before `message_id` existed have it as `NULL` and are counted as-i
 
 A later `--force` replaces a `legacy:` id with the real one when the source file is still available.
 
+### Web dashboard
+
+The dashboard is behind the `web` Cargo feature, which is enabled by default. To build without the web server (and its `axum` dependency), use `cargo install --path . --no-default-features`.
+
+```sh
+claude-archiver serve                      # http://127.0.0.1:8787/
+claude-archiver serve --bind 127.0.0.1:9000
+claude-archiver --watch 60 serve           # archive every 60 s and serve the dashboard
+```
+
+With `--watch`, the archive loop (same back-off as watch mode, and the same `--source`, `--project`, `--subagents`, `--force` and `--max-idle-secs` flags) runs in the same process as the server, so the dashboard stays current. Ctrl-C stops both; a failed bind stops the watcher too. Without `--watch`, `serve` only reads the database.
+
+It shows the same deduplicated numbers as `stats`: totals, a daily chart (output, input, cache write or cache read) with a table view, and per-model and per-project tables, for 7/30/90 days or all time. There is no authentication, so keep `--bind` on a loopback address (a warning is logged otherwise). The page is embedded in the binary and loads nothing from the network.
+
 ### Options
 
 | Flag | Default | Description |

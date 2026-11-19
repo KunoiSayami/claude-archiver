@@ -3,6 +3,8 @@ mod parser;
 mod scanner;
 mod stats;
 mod types;
+#[cfg(feature = "web")]
+mod web;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -64,6 +66,13 @@ enum Command {
     /// Run `--force` first so rows with a surviving source file get their real id.
     /// Back up the database before running this.
     BackfillMessageIds,
+    /// Serve a local web dashboard for token usage (requires the `web` feature)
+    #[cfg(feature = "web")]
+    Serve {
+        /// Address to listen on; keep it on loopback, there is no authentication
+        #[arg(long, value_name = "ADDR", default_value = "127.0.0.1:8787")]
+        bind: std::net::SocketAddr,
+    },
     /// Print token usage, deduplicated per API response
     Stats {
         /// Group results by this key
@@ -351,6 +360,39 @@ async fn main() -> Result<()> {
 
     info!(source = %source_path.display(), "archiving");
 
+    let watch_config = |base_secs: u64| WatchConfig {
+        source_path: source_path.clone(),
+        plans_path: plans_path.clone(),
+        global_memory_path: global_memory_path.clone(),
+        project: args.project.clone(),
+        include_subagents: args.subagents,
+        force: args.force,
+        base_secs,
+        max_idle_secs: args.max_idle_secs,
+    };
+
+    // `serve` runs the dashboard; with `--watch` the archive loop runs beside it.
+    #[cfg(feature = "web")]
+    if let Some(Command::Serve { bind }) = args.command {
+        let shutdown = Shutdown::on_ctrl_c();
+        let watcher = args.watch.map(|secs| {
+            tokio::spawn(watch_loop(
+                db.clone(),
+                watch_config(secs),
+                shutdown.subscribe(),
+            ))
+        });
+
+        let result = web::serve(db.clone(), bind, shutdown.subscribe().wait()).await;
+        // Also stops the watcher when the server failed (e.g. address in use).
+        shutdown.trigger();
+        if let Some(watcher) = watcher {
+            let _ = watcher.await;
+        }
+        db.close().await;
+        return result;
+    }
+
     match args.watch {
         None => {
             let _ = run_once(
@@ -363,94 +405,153 @@ async fn main() -> Result<()> {
                 args.force,
             )
             .await?;
-            db.close().await;
         }
         Some(interval_secs) => {
-            const STEP_DOWN_AFTER: u32 = 5;
-
-            let base_secs = interval_secs;
-            let max_idle = if args.max_idle_secs < base_secs {
-                warn!(
-                    base_secs,
-                    max_idle_secs = args.max_idle_secs,
-                    "max-idle-interval less than watch interval, clamping"
-                );
-                base_secs
-            } else {
-                args.max_idle_secs
-            };
-            // Fibonacci back-off state: prev is the interval before current,
-            // current is the active sleep duration. After STEP_DOWN_AFTER idle
-            // polls the next interval = current + prev, capped at max_idle.
-            let mut current_secs = base_secs;
-            let mut prev_secs = base_secs;
-            let mut idle_streak: u32 = 0;
-
-            info!(
-                base_secs,
-                max_idle_secs = max_idle,
-                "watch mode enabled — press Ctrl-C to stop"
-            );
-
-            loop {
-                let changed = match run_once(
-                    &db,
-                    &source_path,
-                    &plans_path,
-                    &global_memory_path,
-                    args.project.as_deref(),
-                    args.subagents,
-                    args.force,
-                )
-                .await
-                {
-                    Ok(c) => c,
-                    Err(e) => {
-                        warn!(error = %e, "run failed, will retry");
-                        false
-                    }
-                };
-
-                if changed {
-                    if current_secs != base_secs {
-                        trace!(
-                            idle_streak,
-                            interval = base_secs,
-                            "activity detected: resuming fast polling"
-                        );
-                    }
-                    idle_streak = 0;
-                    current_secs = base_secs;
-                    prev_secs = base_secs;
-                } else {
-                    idle_streak += 1;
-                    if idle_streak >= STEP_DOWN_AFTER && current_secs < max_idle {
-                        let next = current_secs.saturating_add(prev_secs).min(max_idle);
-                        trace!(
-                            idle_streak,
-                            old = current_secs,
-                            new = next,
-                            "idle: slowing poll frequency"
-                        );
-                        prev_secs = current_secs;
-                        current_secs = next;
-                    }
-                }
-
-                trace!(sleep_secs = current_secs, "sleeping until next poll");
-
-                // Sleep until next poll, but wake immediately on Ctrl-C.
-                tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_secs(current_secs)) => {}
-                    _ = tokio::signal::ctrl_c() => {
-                        info!("received Ctrl-C, shutting down");
-                        break;
-                    }
-                }
-            }
-            db.close().await;
+            let shutdown = Shutdown::on_ctrl_c();
+            watch_loop(
+                db.clone(),
+                watch_config(interval_secs),
+                shutdown.subscribe(),
+            )
+            .await;
         }
     }
+    db.close().await;
 
     Ok(())
+}
+
+/// Process-wide shutdown flag. Unlike awaiting `ctrl_c()` in each place, the flag
+/// is sticky, so a Ctrl-C that arrives while an archive run is busy is not lost,
+/// and several tasks (watch loop, web server) can observe it.
+#[derive(Clone)]
+struct Shutdown(std::sync::Arc<tokio::sync::watch::Sender<bool>>);
+
+struct ShutdownSignal(tokio::sync::watch::Receiver<bool>);
+
+impl Shutdown {
+    /// Installs the Ctrl-C handler (so call it only in long-running modes).
+    fn on_ctrl_c() -> Self {
+        let this = Self(std::sync::Arc::new(tokio::sync::watch::channel(false).0));
+        let tx = this.clone();
+        tokio::spawn(async move {
+            let _ = tokio::signal::ctrl_c().await;
+            info!("received Ctrl-C, shutting down");
+            tx.trigger();
+        });
+        this
+    }
+
+    fn trigger(&self) {
+        self.0.send_replace(true);
+    }
+
+    fn subscribe(&self) -> ShutdownSignal {
+        ShutdownSignal(self.0.subscribe())
+    }
+}
+
+impl ShutdownSignal {
+    fn is_set(&self) -> bool {
+        *self.0.borrow()
+    }
+
+    #[cfg(feature = "web")]
+    async fn wait(mut self) {
+        let _ = self.0.wait_for(|set| *set).await;
+    }
+}
+
+struct WatchConfig {
+    source_path: PathBuf,
+    plans_path: PathBuf,
+    global_memory_path: PathBuf,
+    project: Option<String>,
+    include_subagents: bool,
+    force: bool,
+    base_secs: u64,
+    max_idle_secs: u64,
+}
+
+/// Poll and archive until `shutdown` is set.
+async fn watch_loop(db: Db, config: WatchConfig, mut shutdown: ShutdownSignal) {
+    const STEP_DOWN_AFTER: u32 = 5;
+
+    let base_secs = config.base_secs;
+    let max_idle = if config.max_idle_secs < base_secs {
+        warn!(
+            base_secs,
+            max_idle_secs = config.max_idle_secs,
+            "max-idle-interval less than watch interval, clamping"
+        );
+        base_secs
+    } else {
+        config.max_idle_secs
+    };
+    // Fibonacci back-off state: prev is the interval before current,
+    // current is the active sleep duration. After STEP_DOWN_AFTER idle
+    // polls the next interval = current + prev, capped at max_idle.
+    let mut current_secs = base_secs;
+    let mut prev_secs = base_secs;
+    let mut idle_streak: u32 = 0;
+
+    info!(
+        base_secs,
+        max_idle_secs = max_idle,
+        "watch mode enabled — press Ctrl-C to stop"
+    );
+
+    while !shutdown.is_set() {
+        let changed = match run_once(
+            &db,
+            &config.source_path,
+            &config.plans_path,
+            &config.global_memory_path,
+            config.project.as_deref(),
+            config.include_subagents,
+            config.force,
+        )
+        .await
+        {
+            Ok(c) => c,
+            Err(e) => {
+                warn!(error = %e, "run failed, will retry");
+                false
+            }
+        };
+
+        if changed {
+            if current_secs != base_secs {
+                trace!(
+                    idle_streak,
+                    interval = base_secs,
+                    "activity detected: resuming fast polling"
+                );
+            }
+            idle_streak = 0;
+            current_secs = base_secs;
+            prev_secs = base_secs;
+        } else {
+            idle_streak += 1;
+            if idle_streak >= STEP_DOWN_AFTER && current_secs < max_idle {
+                let next = current_secs.saturating_add(prev_secs).min(max_idle);
+                trace!(
+                    idle_streak,
+                    old = current_secs,
+                    new = next,
+                    "idle: slowing poll frequency"
+                );
+                prev_secs = current_secs;
+                current_secs = next;
+            }
+        }
+
+        trace!(sleep_secs = current_secs, "sleeping until next poll");
+
+        // Sleep until next poll, but wake immediately on shutdown.
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(current_secs)) => {}
+            _ = shutdown.0.wait_for(|set| *set) => break,
+        }
+    }
 }

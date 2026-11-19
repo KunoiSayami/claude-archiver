@@ -3,6 +3,11 @@ name = "claude-archiver"
 version = "0.8.1"
 edition = "2024"
 
+[features]
+default = ["web"]
+# `serve` subcommand: local web dashboard for token stats
+web = ["dep:axum", "tokio/net"]
+
 [dependencies]
 sqlx = { version = "0.9", features = ["sqlite", "runtime-tokio", "migrate"] }
 tokio = { version = "1", features = [
@@ -18,3 +23,4 @@ anyhow = "1"
 dirs = "7"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+axum = { version = "0.8", optional = true }
