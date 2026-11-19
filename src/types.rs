@@ -225,3 +225,143 @@ pub struct SessionRow {
     first_ts: String,
     last_ts: String,
 }
+
+// ── Conversation viewer (web feature) ─────────────────────────────────────────
+
+/// A session's header data for the conversation page.
+#[cfg(feature = "web")]
+#[derive(Debug, sqlx::FromRow, Serialize)]
+pub struct SessionMeta {
+    id: String,
+    project: String,
+    title: Option<String>,
+    cwd: Option<String>,
+    started_at: Option<String>,
+    message_count: i64,
+    responses: i64,
+    input: i64,
+    cache_creation: i64,
+    cache_read: i64,
+    output: i64,
+    first_ts: Option<String>,
+    last_ts: Option<String>,
+}
+
+/// Strings longer than this (in chars) are cut in list responses.
+#[cfg(feature = "web")]
+pub const CONTENT_LIMIT: usize = 20_000;
+
+/// One archived line as stored, before being shaped for the browser.
+#[cfg(feature = "web")]
+#[derive(Debug, sqlx::FromRow)]
+pub struct StoredMessage {
+    uuid: String,
+    parent_uuid: Option<String>,
+    kind: String,
+    timestamp: String,
+    content_json: String,
+    is_sidechain: bool,
+    model: Option<String>,
+    stop_reason: Option<String>,
+    input_tokens: Option<i64>,
+    cache_creation_tokens: Option<i64>,
+    cache_read_tokens: Option<i64>,
+    output_tokens: Option<i64>,
+    message_id: Option<String>,
+}
+
+#[cfg(feature = "web")]
+#[derive(Debug, Serialize)]
+pub struct MessageUsage {
+    input: i64,
+    cache_creation: i64,
+    cache_read: i64,
+    output: i64,
+}
+
+#[cfg(feature = "web")]
+#[derive(Debug, Serialize)]
+pub struct MessageOut {
+    uuid: String,
+    parent_uuid: Option<String>,
+    kind: String,
+    timestamp: String,
+    message_id: Option<String>,
+    model: Option<String>,
+    stop_reason: Option<String>,
+    is_sidechain: bool,
+    usage: Option<MessageUsage>,
+    content: Value,
+    /// Some string in `content` was cut to `CONTENT_LIMIT` chars.
+    truncated: bool,
+}
+
+#[cfg(feature = "web")]
+impl StoredMessage {
+    /// `limit`: cut strings longer than this and drop base64 payloads, so one
+    /// huge tool result or image cannot bloat a page of messages. `None`
+    /// returns the content untouched.
+    pub fn into_output(self, limit: Option<usize>) -> MessageOut {
+        let mut content: Value = serde_json::from_str(&self.content_json).unwrap_or(Value::Null);
+        let truncated = limit.is_some_and(|limit| shrink(&mut content, limit));
+        let usage = self.input_tokens.map(|input| MessageUsage {
+            input,
+            cache_creation: self.cache_creation_tokens.unwrap_or(0),
+            cache_read: self.cache_read_tokens.unwrap_or(0),
+            output: self.output_tokens.unwrap_or(0),
+        });
+        MessageOut {
+            uuid: self.uuid,
+            parent_uuid: self.parent_uuid,
+            kind: self.kind,
+            timestamp: self.timestamp,
+            message_id: self.message_id,
+            model: self.model,
+            stop_reason: self.stop_reason,
+            is_sidechain: self.is_sidechain,
+            usage,
+            content,
+            truncated,
+        }
+    }
+}
+
+/// Cuts long strings and replaces `source.data` of image/document blocks with
+/// its byte length. Returns whether anything was removed.
+#[cfg(feature = "web")]
+fn shrink(value: &mut Value, limit: usize) -> bool {
+    let mut changed = false;
+    match value {
+        Value::String(s) => {
+            if let Some((cut, _)) = s.char_indices().nth(limit) {
+                s.truncate(cut);
+                changed = true;
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                changed |= shrink(item, limit);
+            }
+        }
+        Value::Object(map) => {
+            let is_media = matches!(
+                map.get("type").and_then(Value::as_str),
+                Some("image" | "document")
+            );
+            if is_media
+                && let Some(Value::Object(source)) = map.get_mut("source")
+                && let Some(Value::String(data)) = source.get("data")
+            {
+                let bytes = data.len();
+                source.insert("data".into(), Value::Null);
+                source.insert("omitted_bytes".into(), bytes.into());
+                changed = true;
+            }
+            for item in map.values_mut() {
+                changed |= shrink(item, limit);
+            }
+        }
+        _ => {}
+    }
+    changed
+}

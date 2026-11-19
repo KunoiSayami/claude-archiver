@@ -5,6 +5,8 @@ use std::path::Path;
 use std::str::FromStr;
 
 use crate::types::{MessageRow, SessionRow, StatsGroup, StatsRow};
+#[cfg(feature = "web")]
+use crate::types::{SessionMeta, StoredMessage};
 
 /// One row per API response (see migration 0004), shared by the stats queries.
 ///
@@ -206,6 +208,79 @@ impl Db {
             .fetch_all(&self.pool)
             .await?;
         Ok(rows)
+    }
+
+    /// Header data and usage totals of one session.
+    #[cfg(feature = "web")]
+    pub async fn session_meta(&self, id: &str) -> Result<Option<SessionMeta>> {
+        let sql = format!(
+            "{DEDUP_CTE}
+             SELECT s.id AS id, s.project AS project, s.ai_title AS title, s.cwd AS cwd,
+                    s.started_at AS started_at,
+                    (SELECT COUNT(*) FROM messages mm WHERE mm.session_id = s.id) AS message_count,
+                    COALESCE(u.responses, 0)      AS responses,
+                    COALESCE(u.input, 0)          AS input,
+                    COALESCE(u.cache_creation, 0) AS cache_creation,
+                    COALESCE(u.cache_read, 0)     AS cache_read,
+                    COALESCE(u.output, 0)         AS output,
+                    u.first_ts AS first_ts,
+                    u.last_ts  AS last_ts
+             FROM sessions s
+             LEFT JOIN (
+                SELECT session_id, COUNT(*) AS responses, SUM(i) AS input, SUM(cc) AS cache_creation,
+                       SUM(cr) AS cache_read, SUM(o) AS output, MIN(ts) AS first_ts, MAX(ts) AS last_ts
+                FROM dedup WHERE session_id = ?1 GROUP BY session_id
+             ) u ON u.session_id = s.id
+             WHERE s.id = ?1"
+        );
+        // `DEDUP_CTE` is a constant; the id is bound.
+        let row = sqlx::query_as::<_, SessionMeta>(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row)
+    }
+
+    /// One page of a session's messages in conversation order, plus the total.
+    #[cfg(feature = "web")]
+    pub async fn session_messages(
+        &self,
+        id: &str,
+        offset: i64,
+        limit: i64,
+    ) -> Result<(i64, Vec<StoredMessage>)> {
+        let (total,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM messages WHERE session_id = ?")
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await?;
+        let rows = sqlx::query_as::<_, StoredMessage>(
+            "SELECT uuid, parent_uuid, type AS kind, timestamp, content_json, is_sidechain,
+                    model, stop_reason, input_tokens, cache_creation_tokens,
+                    cache_read_tokens, output_tokens, message_id
+             FROM messages WHERE session_id = ?1
+             ORDER BY timestamp, rowid LIMIT ?2 OFFSET ?3",
+        )
+        .bind(id)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok((total, rows))
+    }
+
+    /// A single message with its content untouched (for "show full" and images).
+    #[cfg(feature = "web")]
+    pub async fn message(&self, uuid: &str) -> Result<Option<StoredMessage>> {
+        let row = sqlx::query_as::<_, StoredMessage>(
+            "SELECT uuid, parent_uuid, type AS kind, timestamp, content_json, is_sidechain,
+                    model, stop_reason, input_tokens, cache_creation_tokens,
+                    cache_read_tokens, output_tokens, message_id
+             FROM messages WHERE uuid = ?",
+        )
+        .bind(uuid)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row)
     }
 
     /// Assign reconstructed ids to assistant rows that still have no `message_id`.

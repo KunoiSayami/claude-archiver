@@ -110,6 +110,36 @@
   .s-sub { color: var(--muted); font-size: 12px; }
   .more { margin-top: 10px; }
   .sumline { margin: 6px 0 0; color: var(--ink-2); }
+  .s-title .keybtn { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+  .convo-top { margin-bottom: 12px; }
+  .convo-tools { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin-top: 12px; }
+  .convo-tools .picker { margin: 0; }
+  #convo-q { font: inherit; color: var(--ink); background: var(--page); border: 1px solid var(--border);
+             border-radius: 8px; padding: 5px 10px; min-width: 240px; }
+  .small { padding: 2px 8px; font-size: 12px; margin-left: 6px; }
+  .turn { background: var(--surface); border: 1px solid var(--border); border-left: 3px solid var(--axis);
+          border-radius: 12px; padding: 10px 16px 12px; margin: 10px 0; }
+  .turn.user { border-left-color: var(--focus); }
+  .thead { color: var(--ink-2); font-size: 12px; margin-bottom: 4px; display: flex; gap: 8px; }
+  .thead b { color: var(--ink); }
+  .muted { color: var(--muted); }
+  .rmeta { color: var(--muted); font-size: 11px; margin: 8px 0 2px; font-variant-numeric: tabular-nums; }
+  .blk { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .blk code, details code { font: 12px ui-monospace, "SF Mono", Menlo, Consolas, monospace; background: var(--grid);
+                            border-radius: 4px; padding: 1px 4px; }
+  .blk a { color: var(--focus); }
+  pre.code { font: 12px/1.45 ui-monospace, "SF Mono", Menlo, Consolas, monospace; background: var(--page);
+             border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin: 6px 0;
+             overflow: auto; max-height: 28em; white-space: pre-wrap; overflow-wrap: anywhere; }
+  details.tool, details.res, details.think { margin: 6px 0; }
+  details > summary { cursor: pointer; color: var(--ink-2); list-style: none; overflow: hidden;
+                      text-overflow: ellipsis; white-space: nowrap; }
+  details > summary::before { content: "▸ "; color: var(--muted); }
+  details[open] > summary::before { content: "▾ "; }
+  details > summary::-webkit-details-marker { display: none; }
+  details.think > summary { font-style: italic; }
+  details.res.err > summary { color: var(--ink); font-weight: 600; }
+  img.shot { max-width: 100%; max-height: 420px; border: 1px solid var(--border); border-radius: 8px; margin: 6px 0; display: block; }
   .note { color: var(--muted); font-size: 12px; margin: 10px 0 0; }
   .tip { position: absolute; pointer-events: none; background: var(--surface);
          border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
@@ -138,6 +168,7 @@
 </head>
 <body>
 <main>
+  <div id="dash">
   <header>
     <div>
       <h1>Claude token usage</h1>
@@ -203,6 +234,27 @@
     <h2>By project</h2>
     <div class="scroll" id="project-table"></div>
   </section>
+  </div>
+
+  <section id="convo" hidden>
+    <div class="convo-top"><button class="link" id="convo-back">← Back to dashboard</button></div>
+    <div class="card">
+      <h2 id="convo-title"></h2>
+      <p class="sub" id="convo-sub"></p>
+      <p class="sumline" id="convo-sum"></p>
+      <div class="convo-tools">
+        <div class="picker" id="convo-filters" role="group" aria-label="What to show in the conversation">
+          <span class="lbl">Show</span>
+          <label class="chip"><input type="checkbox" data-cf="thinking"><span class="chipbox">Thinking</span></label>
+          <label class="chip"><input type="checkbox" data-cf="calls" checked><span class="chipbox">Tool calls</span></label>
+          <label class="chip"><input type="checkbox" data-cf="results" checked><span class="chipbox">Tool results</span></label>
+        </div>
+        <input type="search" id="convo-q" placeholder="Search this conversation" aria-label="Search this conversation">
+      </div>
+    </div>
+    <div id="convo-body"></div>
+    <div class="more" id="convo-more"></div>
+  </section>
 </main>
 
 <script>
@@ -222,7 +274,7 @@ const DEFAULTS = { m: "total_input,output", g: "day", r: "30" };
 const state = { days: 30, gran: "day", metrics: ["total_input", "output"], table: false,
                 raw: { day: [], model: [], project: [] }, buckets: [], prefix: "",
                 sort: { model: null, project: null, sess: null, dproj: null },
-                detail: null, detailData: null, showAll: false };
+                detail: null, detailData: null, showAll: false, session: null, scrollY: 0 };
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
@@ -248,11 +300,19 @@ function readState() {
   state.days = [0, 7, 30, 90].includes(r) ? r : 30;
   const d = new URLSearchParams(location.hash.slice(1)).get("d");   // a drill-down is only ever shared via the hash
   state.detail = d && /^\d{4}-\d\d-\d\d$/.test(d) ? d : null;
+  state.session = sessionFromHash();
+}
+function sessionFromHash() {
+  const v = new URLSearchParams(location.hash.slice(1)).get("s");
+  return v && /^[\w.-]{1,100}$/.test(v) ? v : null;
+}
+function hashFor() {
+  const view = new URLSearchParams({ m: state.metrics.join(","), g: state.gran, r: String(state.days) }).toString();
+  return "#" + view + (state.detail ? "&d=" + state.detail : "") + (state.session ? "&s=" + encodeURIComponent(state.session) : "");
 }
 function writeState() {
-  const view = new URLSearchParams({ m: state.metrics.join(","), g: state.gran, r: String(state.days) }).toString();
-  history.replaceState(null, "", "#" + view + (state.detail ? "&d=" + state.detail : ""));
-  try { localStorage.setItem("usage-view", view); } catch (_) {}
+  history.replaceState(history.state, "", hashFor());
+  try { localStorage.setItem("usage-view", new URLSearchParams({ m: state.metrics.join(","), g: state.gran, r: String(state.days) }).toString()); } catch (_) {}
 }
 
 // ── data ─────────────────────────────────────────────────────────────────────
@@ -570,7 +630,7 @@ function renderDetailTables() {
   $("#sess-table").innerHTML = tableHtml(dd.sessions, {
     first: "Session", id: "sess", limit: 25, expanded: state.showAll, allMetrics: true,
     tip: (r) => `${r.title || "(untitled)"}\n${r.project}\n${r.session_id}`,
-    firstHtml: (r) => `<div class="s-title">${esc(r.title || "(untitled)")}</div><div class="s-sub">${esc(short(r.project))} · ${span(r)}</div>`,
+    firstHtml: (r) => `<div class="s-title"><button class="keybtn" data-session="${esc(r.session_id)}" title="Open the conversation">${esc(r.title || "(untitled)")}</button></div><div class="s-sub">${esc(short(r.project))} · ${span(r)}</div>`,
   });
   $("#dproj-table").innerHTML = tableHtml(dd.projects, { first: "Project", id: "dproj", keyFmt: short, allMetrics: true });
 }
@@ -642,6 +702,7 @@ async function load() {
     }
     state.raw = { day: day.rows.map(withTotals), model: model.rows.map(withTotals), project: project.rows.map(withTotals) };
     renderAll();
+    if (convo.meta) renderConvo();                       // project names are shortened with the prefix computed above
     if (firstLoad && state.detail) loadDetail(false);   // opened from a shared link
     firstLoad = false;
   } catch (e) {
@@ -686,7 +747,236 @@ document.addEventListener("click", (e) => {
 $("#detail-close").addEventListener("click", closeDetail);
 $("#view-toggle").addEventListener("click", () => { state.table = !state.table; applyView(); });
 
+// ── conversation viewer ──────────────────────────────────────────────────────
+// Everything from the archive is untrusted text (web pages, tool output, HTML):
+// it is only ever inserted escaped, or as an <img> whose type and payload are checked.
+const convo = { id: null, meta: null, msgs: [], total: 0, loading: false, q: "",
+                cf: { thinking: false, calls: true, results: true } };
+const PAGE = 200;
+const IMG_OK = /^image\/(png|jpeg|gif|webp)$/;
+const B64 = /^[A-Za-z0-9+/=\s]+$/;
+const clock = (ts) => ts.slice(11, 19);
+
+function inlineMd(seg) {
+  return seg.split(/(`[^`\n]+`)/).map((part, i) => {
+    if (i % 2) return `<code>${esc(part.slice(1, -1))}</code>`;
+    return esc(part)
+      .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
+      .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  }).join("");
+}
+function md(text) {
+  const out = [], re = /```[^\n`]*\n([\s\S]*?)(?:```|$)/g;
+  let last = 0, m;
+  while ((m = re.exec(text)) !== null) {
+    out.push(inlineMd(text.slice(last, m.index)));
+    out.push(`<pre class="code">${esc(m[1])}</pre>`);
+    last = m.index + m[0].length;
+  }
+  out.push(inlineMd(text.slice(last)));
+  return out.join("");
+}
+
+function toolSummary(input) {
+  if (!input || typeof input !== "object") return "";
+  for (const k of ["description", "command", "file_path", "path", "pattern", "query", "url", "prompt"]) {
+    if (typeof input[k] === "string" && input[k]) return input[k].replace(/\s+/g, " ").slice(0, 140);
+  }
+  return "";
+}
+function mediaHtml(b, m) {
+  const src = b.source || {};
+  if (b.type === "image" && typeof src.data === "string" && IMG_OK.test(src.media_type || "") && B64.test(src.data)) {
+    return `<img class="shot" alt="image from the conversation" src="data:${src.media_type};base64,${src.data}">`;
+  }
+  const label = `${b.type}${src.media_type ? " · " + esc(src.media_type) : ""}`;
+  return src.omitted_bytes
+    ? `<div class="muted">[${label}, ${compact(src.omitted_bytes)} bytes]<button class="link small" data-full="${esc(m.uuid)}">Load</button></div>`
+    : `<div class="muted">[${label}]</div>`;
+}
+function resultParts(b, m) {
+  if (typeof b.content === "string") return { text: b.content, media: "" };
+  const parts = Array.isArray(b.content) ? b.content : [];
+  return {
+    text: parts.filter((x) => x && x.type === "text").map((x) => x.text || "").join("\n"),
+    media: parts.filter((x) => x && (x.type === "image" || x.type === "document")).map((x) => mediaHtml(x, m)).join(""),
+  };
+}
+function rmeta(m) {
+  const u = m.usage;
+  const tok = u ? ` · in ${full(u.input + u.cache_creation + u.cache_read)} · out ${full(u.output)}` : "";
+  return `<div class="rmeta" title="${esc(m.timestamp)}">${clock(m.timestamp)} · ${esc(m.model || "")}${tok}</div>`;
+}
+
+function itemHtml({ b, m, names }) {
+  const f = convo.cf;
+  const fullBtn = m.truncated ? `<button class="link small" data-full="${esc(m.uuid)}">Truncated — show full</button>` : "";
+  switch (b.type) {
+    case "text":
+      return `<div class="blk">${md(b.text || "")}</div>${fullBtn}`;
+    case "thinking":
+      return f.thinking ? `<details class="think"><summary>Thinking</summary><div class="blk">${md(b.thinking || "")}</div>${fullBtn}</details>` : "";
+    case "tool_use":
+      return f.calls ? `<details class="tool"><summary><b>${esc(b.name || "tool")}</b> <span class="muted">${esc(toolSummary(b.input))}</span></summary>` +
+                       `<pre class="code">${esc(JSON.stringify(b.input, null, 2) ?? "")}</pre>${fullBtn}</details>` : "";
+    case "tool_result": {
+      if (!f.results) return "";
+      const { text, media } = resultParts(b, m);
+      const first = text.split("\n").find((l) => l.trim()) || "";
+      return `<details class="res${b.is_error ? " err" : ""}"><summary>${b.is_error ? "Error · " : ""}Result · ${esc(names.get(b.tool_use_id) || "tool")} ` +
+             `<span class="muted">${esc(first.slice(0, 140))}</span></summary><pre class="code">${esc(text)}</pre>${media}${fullBtn}</details>`;
+    }
+    case "image": case "document":
+      return mediaHtml(b, m) + fullBtn;
+    default:
+      return `<details class="think"><summary>${esc(b.type || "unknown")}</summary><pre class="code">${esc(JSON.stringify(b, null, 2))}</pre></details>`;
+  }
+}
+
+// Group the flat list of messages into turns: what the human wrote vs. Claude's
+// work (its text, thinking, tool calls and the tool results that come back).
+function buildTurns() {
+  const turns = [], names = new Map();
+  let cur = null, lastResp = null;
+  for (const m of convo.msgs) {
+    const blocks = Array.isArray(m.content) ? m.content : [{ type: "text", text: typeof m.content === "string" ? m.content : "" }];
+    for (const b of blocks) {
+      if (b && b.type === "tool_use") names.set(b.id, b.name);
+      const speaker = m.kind === "assistant" || (b && b.type === "tool_result") ? "claude" : "user";
+      if (!cur || cur.speaker !== speaker) { cur = { speaker, first: m, items: [] }; turns.push(cur); }
+      let resp = null;
+      if (m.kind === "assistant" && m.message_id !== lastResp) { resp = m; lastResp = m.message_id; }
+      cur.items.push({ b: b || {}, m, resp, names });
+    }
+  }
+  return turns;
+}
+
+function renderConvo() {
+  const meta = convo.meta;
+  if (meta) {
+    $("#convo-title").textContent = meta.title || "(untitled session)";
+    const short = meta.project.startsWith(state.prefix) ? meta.project.slice(state.prefix.length) || meta.project : meta.project;
+    $("#convo-sub").textContent = [short, meta.cwd, meta.started_at ? "started " + meta.started_at.slice(0, 16).replace("T", " ") + " UTC" : ""].filter(Boolean).join(" · ");
+    $("#convo-sum").innerHTML = `${full(meta.message_count)} messages · ${full(meta.responses)} responses · Total input <b>${compact(meta.input + meta.cache_creation + meta.cache_read)}</b> · Output <b>${compact(meta.output)}</b>`;
+  }
+  const q = convo.q;
+  const html = [];
+  for (const turn of buildTurns()) {
+    let body = "", pending = null;
+    for (const item of turn.items) {
+      if (q && !JSON.stringify(item.b).toLowerCase().includes(q)) { pending = item.resp || pending; continue; }
+      const h = itemHtml(item);
+      const r = item.resp || pending;
+      if (!h) { pending = r; continue; }
+      body += (r ? rmeta(r) : "") + h;
+      pending = null;
+    }
+    if (!body) continue;
+    html.push(`<div class="turn ${turn.speaker}"><div class="thead"><b>${turn.speaker === "user" ? "You" : "Claude"}</b>` +
+              `<span title="${esc(turn.first.timestamp)}">${clock(turn.first.timestamp)}</span></div>${body}</div>`);
+  }
+  $("#convo-body").innerHTML = html.join("") || `<div class="empty">${convo.loading ? "Loading…" : "Nothing to show with the current filters."}</div>`;
+  const left = convo.total - convo.msgs.length;
+  $("#convo-more").innerHTML = left > 0
+    ? `Showing ${full(convo.msgs.length)} of ${full(convo.total)} messages <button class="link small" data-more="page">Load ${Math.min(PAGE, left)} more</button>` +
+      `<button class="link small" data-more="all">Load all</button>`
+    : (convo.total ? `<span class="muted">All ${full(convo.total)} messages loaded</span>` : "");
+}
+
+async function loadMessages(all) {
+  const id = convo.id;
+  if (convo.loading || !id) return;
+  convo.loading = true;
+  try {
+    do {
+      const d = await fetchJson(`/api/session/${encodeURIComponent(id)}/messages`, { offset: convo.msgs.length, limit: PAGE });
+      if (convo.id !== id) return;
+      convo.total = d.total;
+      convo.msgs.push(...d.messages);
+      renderConvo();
+    } while (all && convo.msgs.length < convo.total);
+  } catch (e) {
+    $("#convo-more").textContent = "Could not load messages: " + e.message;
+  } finally {
+    if (convo.id === id) convo.loading = false;
+  }
+}
+
+async function startConvo(id) {
+  Object.assign(convo, { id, meta: null, msgs: [], total: 0, loading: false, q: "" });
+  $("#convo-q").value = "";
+  $("#convo-title").textContent = "Loading…";
+  $("#convo-sub").textContent = $("#convo-sum").textContent = "";
+  $("#convo-body").innerHTML = ""; $("#convo-more").innerHTML = "";
+  showView();
+  try {
+    convo.meta = await fetchJson(`/api/session/${encodeURIComponent(id)}`, {});
+  } catch (e) {
+    if (convo.id === id) $("#convo-title").textContent = e.message.includes("404") ? "Session not found" : "Could not load session: " + e.message;
+    return;
+  }
+  if (convo.id !== id) return;
+  renderConvo();
+  loadMessages(false);
+}
+
+function showView() {
+  const inConvo = !!state.session;
+  $("#dash").hidden = inConvo;
+  $("#convo").hidden = !inConvo;
+  if (inConvo) window.scrollTo(0, 0); else window.scrollTo(0, state.scrollY || 0);
+}
+function openSession(id) {
+  state.scrollY = window.scrollY;
+  state.session = id;
+  history.pushState({ convo: true }, "", hashFor());
+  startConvo(id);
+}
+function leaveSession() {
+  if (history.state && history.state.convo) { history.back(); return; }   // popstate does the rest
+  state.session = null; convo.id = null;
+  writeState(); showView();
+}
+window.addEventListener("popstate", () => {
+  state.session = sessionFromHash();
+  if (state.session) { if (convo.id !== state.session) startConvo(state.session); else showView(); }
+  else { convo.id = null; showView(); }
+});
+
+$("#convo-back").addEventListener("click", leaveSession);
+$("#convo-filters").addEventListener("change", (e) => {
+  if (e.target.dataset.cf) { convo.cf[e.target.dataset.cf] = e.target.checked; renderConvo(); }
+});
+let searchTimer = null;
+$("#convo-q").addEventListener("input", (e) => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(async () => {
+    convo.q = e.target.value.trim().toLowerCase();
+    renderConvo();
+    if (convo.q && convo.msgs.length < convo.total) { await loadMessages(true); renderConvo(); }   // search must cover everything
+  }, 250);
+});
+document.addEventListener("click", async (e) => {
+  const open = e.target.closest("button[data-session]");
+  if (open) { openSession(open.dataset.session); return; }
+  const more = e.target.closest("button[data-more]");
+  if (more) { loadMessages(more.dataset.more === "all"); return; }
+  const fullBtn = e.target.closest("button[data-full]");
+  if (fullBtn) {
+    fullBtn.disabled = true; fullBtn.textContent = "Loading…";
+    try {
+      const m = await fetchJson(`/api/message/${encodeURIComponent(fullBtn.dataset.full)}`, {});
+      const i = convo.msgs.findIndex((x) => x.uuid === m.uuid);
+      if (i >= 0) convo.msgs[i] = m;
+      renderConvo();
+    } catch (err) { fullBtn.textContent = "Failed: " + err.message; }
+  }
+});
+
 readState();
+showView();
+if (state.session) startConvo(state.session);
 load();
 </script>
 </body>
