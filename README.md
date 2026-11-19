@@ -13,7 +13,7 @@ Claude Code stores conversations as `.jsonl` files under `~/.claude/projects/`. 
 | `projects` | One row per project slug |
 | `sessions` | One row per conversation, with AI-generated title and start time |
 | `messages` | Every message (human and assistant), with token counts and API `message_id` |
-| `raw_events` | Unrecognised event types stored verbatim as JSON |
+| `raw_events` | Unrecognised event types stored verbatim as JSON, one row per distinct `(session, type, json)` (repeats of an identical line are not counted) |
 | `plan_files` | Plan file revisions keyed by `(slug, mtime)` |
 | `processed_files` | Tracks which `.jsonl` files have been ingested (by mtime) |
 

@@ -197,12 +197,19 @@ impl Db {
         event_type: &str,
         raw_json: &str,
     ) -> Result<()> {
-        sqlx::query("INSERT INTO raw_events(session_id, event_type, raw_json) VALUES(?,?,?)")
-            .bind(session_id)
-            .bind(event_type)
-            .bind(raw_json)
-            .execute(&self.pool)
-            .await?;
+        // Idempotent: re-processing a file must not duplicate its events
+        // (unique index from migration 0005). The key is every column, so there
+        // is nothing to update. Naming the conflict target, unlike OR IGNORE,
+        // still reports other constraint violations such as NOT NULL.
+        sqlx::query(
+            "INSERT INTO raw_events(session_id, event_type, raw_json) VALUES(?,?,?)
+             ON CONFLICT(session_id, event_type, raw_json) DO NOTHING",
+        )
+        .bind(session_id)
+        .bind(event_type)
+        .bind(raw_json)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
