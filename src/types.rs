@@ -80,6 +80,8 @@ pub struct AssistantEvent {
 #[serde(rename_all = "camelCase")]
 pub struct AssistantMessage {
     #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
     pub content: Vec<ContentBlock>,
@@ -139,6 +141,7 @@ pub struct MessageRow {
     pub timestamp: String,
     pub content_json: String,
     pub is_sidechain: bool,
+    pub message_id: Option<String>,
     pub model: Option<String>,
     pub stop_reason: Option<String>,
     pub input_tokens: Option<i64>,
@@ -147,4 +150,58 @@ pub struct MessageRow {
     pub output_tokens: Option<i64>,
     #[allow(unused)]
     pub cwd: Option<String>,
+}
+
+// ── Token stats ───────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+pub enum StatsGroup {
+    Model,
+    Day,
+    Project,
+    Session,
+}
+
+impl StatsGroup {
+    /// SQL expression (over the `dedup` CTE joined with `sessions s`).
+    /// Only ever one of these fixed strings, never user input.
+    pub fn sql_expr(self) -> &'static str {
+        match self {
+            Self::Model => "dedup.model",
+            Self::Day => "substr(dedup.ts, 1, 10)",
+            Self::Project => "s.project",
+            Self::Session => "dedup.session_id",
+        }
+    }
+}
+
+#[derive(Debug, sqlx::FromRow)]
+pub struct StatsRow {
+    key: String,
+    responses: i64,
+    input: i64,
+    cache_creation: i64,
+    cache_read: i64,
+    output: i64,
+}
+
+impl StatsRow {
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+    pub fn responses(&self) -> i64 {
+        self.responses
+    }
+    pub fn input(&self) -> i64 {
+        self.input
+    }
+    pub fn cache_creation(&self) -> i64 {
+        self.cache_creation
+    }
+    pub fn cache_read(&self) -> i64 {
+        self.cache_read
+    }
+    pub fn output(&self) -> i64 {
+        self.output
+    }
 }

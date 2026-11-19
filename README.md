@@ -12,7 +12,7 @@ Claude Code stores conversations as `.jsonl` files under `~/.claude/projects/`. 
 |---|---|
 | `projects` | One row per project slug |
 | `sessions` | One row per conversation, with AI-generated title and start time |
-| `messages` | Every message (human and assistant), with token counts |
+| `messages` | Every message (human and assistant), with token counts and API `message_id` |
 | `raw_events` | Unrecognised event types stored verbatim as JSON |
 | `plan_files` | Plan file revisions keyed by `(slug, mtime)` |
 | `processed_files` | Tracks which `.jsonl` files have been ingested (by mtime) |
@@ -58,6 +58,24 @@ With `--watch 60`, the progression looks like:
 ```sh
 claude-archiver --watch 10 --max-idle-interval 600
 ```
+
+### Token usage stats
+
+```sh
+claude-archiver stats                      # per model
+claude-archiver stats --by day --since 2026-11-01
+claude-archiver stats --by project         # or: model, day, project, session
+```
+
+Claude Code writes one line per content block and repeats the same `usage` on every line of an API response, so a plain `SUM` over `messages` overcounts. `stats` deduplicates by the API `message_id` (taking the max of each counter) and skips `<synthetic>` messages.
+
+Rows archived before `message_id` existed have it as `NULL` and are counted as-is (too high); `stats` warns when any exist. To fix them:
+
+1. Back up the database.
+2. `claude-archiver --force` backfills the real id from source files that still exist on disk (Claude Code deletes old transcripts after its retention period).
+3. `claude-archiver backfill-message-ids` assigns `legacy:` ids to the remaining rows, treating rows of one session with the same model and usage counters as one response. This is a heuristic: it can merge two different responses with identical counters (1 in ~7,800 in testing) and cannot dedup copies of history across forked or resumed sessions.
+
+A later `--force` replaces a `legacy:` id with the real one when the source file is still available.
 
 ### Options
 

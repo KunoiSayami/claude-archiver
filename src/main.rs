@@ -1,6 +1,7 @@
 mod db;
 mod parser;
 mod scanner;
+mod stats;
 mod types;
 
 use anyhow::Result;
@@ -11,6 +12,7 @@ use tracing::{debug, info, trace, warn};
 
 use db::Db;
 use parser::ParsedEvent;
+use types::StatsGroup;
 
 #[derive(Parser)]
 #[command(
@@ -56,6 +58,21 @@ enum Command {
     Check {
         /// Path to the file to check
         path: PathBuf,
+    },
+    /// Assign reconstructed message ids to old rows whose source files are gone
+    ///
+    /// Run `--force` first so rows with a surviving source file get their real id.
+    /// Back up the database before running this.
+    BackfillMessageIds,
+    /// Print token usage, deduplicated per API response
+    Stats {
+        /// Group results by this key
+        #[arg(long, value_enum, default_value_t = StatsGroup::Model)]
+        by: StatsGroup,
+
+        /// Only count responses at or after this date/time (e.g. 2026-11-01)
+        #[arg(long, value_name = "DATE")]
+        since: Option<String>,
     },
 }
 
@@ -298,6 +315,28 @@ async fn main() -> Result<()> {
             info!(path = %path_str, "file is in database");
         } else {
             info!(path = %path_str, "file is NOT in database");
+        }
+        db.close().await;
+        return Ok(());
+    }
+
+    if let Some(Command::BackfillMessageIds) = args.command {
+        let updated = db.backfill_message_ids().await?;
+        info!(updated, "assigned reconstructed message ids");
+        db.close().await;
+        return Ok(());
+    }
+
+    if let Some(Command::Stats { by, since }) = args.command {
+        let rows = db.token_stats(by, since.as_deref()).await?;
+        let missing = db.count_missing_message_id().await?;
+        stats::print_table(&rows);
+        if missing > 0 {
+            warn!(
+                missing,
+                "rows have no message_id and are not deduplicated (counted too high); \
+                 run with --force to backfill from source files that still exist"
+            );
         }
         db.close().await;
         return Ok(());

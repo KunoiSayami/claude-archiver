@@ -4,7 +4,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use std::path::Path;
 use std::str::FromStr;
 
-use crate::types::MessageRow;
+use crate::types::{MessageRow, StatsGroup, StatsRow};
 
 pub struct Db {
     pool: SqlitePool,
@@ -86,8 +86,11 @@ impl Db {
             "INSERT OR IGNORE INTO messages(
                 uuid, session_id, parent_uuid, type, timestamp,
                 content_json, is_sidechain, model, stop_reason,
-                input_tokens, cache_creation_tokens, cache_read_tokens, output_tokens
-             ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                input_tokens, cache_creation_tokens, cache_read_tokens, output_tokens,
+                message_id
+             ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+             ON CONFLICT(uuid) DO UPDATE SET
+                message_id = COALESCE(excluded.message_id, messages.message_id)",
         )
         .bind(&row.uuid)
         .bind(&row.session_id)
@@ -102,9 +105,89 @@ impl Db {
         .bind(row.cache_creation_tokens)
         .bind(row.cache_read_tokens)
         .bind(row.output_tokens)
+        .bind(&row.message_id)
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// Token usage aggregated per group, deduplicated by API message id.
+    ///
+    /// Rows without a `message_id` (archived before migration 0004 and not yet
+    /// re-processed) fall back to their own uuid, so they are not deduplicated.
+    pub async fn token_stats(
+        &self,
+        group_by: StatsGroup,
+        since: Option<&str>,
+    ) -> Result<Vec<StatsRow>> {
+        let key = group_by.sql_expr();
+        let sql = format!(
+            "WITH dedup AS (
+                SELECT COALESCE(message_id, uuid) AS mid,
+                       MIN(session_id)            AS session_id,
+                       MIN(model)                 AS model,
+                       MIN(timestamp)             AS ts,
+                       MAX(input_tokens)          AS i,
+                       MAX(cache_creation_tokens) AS cc,
+                       MAX(cache_read_tokens)     AS cr,
+                       MAX(output_tokens)         AS o
+                FROM messages
+                WHERE type = 'assistant'
+                  AND input_tokens IS NOT NULL
+                  AND COALESCE(model, '') <> '<synthetic>'
+                GROUP BY mid
+             )
+             SELECT COALESCE({key}, 'unknown') AS key,
+                    COUNT(*) AS responses,
+                    COALESCE(SUM(i), 0)  AS input,
+                    COALESCE(SUM(cc), 0) AS cache_creation,
+                    COALESCE(SUM(cr), 0) AS cache_read,
+                    COALESCE(SUM(o), 0)  AS output
+             FROM dedup
+             LEFT JOIN sessions s ON s.id = dedup.session_id
+             WHERE (?1 IS NULL OR ts >= ?1)
+             GROUP BY 1
+             ORDER BY 1"
+        );
+        // `key` is a fixed string from `StatsGroup::sql_expr`, never user input.
+        let rows = sqlx::query_as::<_, StatsRow>(sqlx::AssertSqlSafe(sql))
+            .bind(since)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows)
+    }
+
+    /// Assign reconstructed ids to assistant rows that still have no `message_id`.
+    ///
+    /// All content-block lines of one API response share the same usage, so rows
+    /// of one session with the same model and usage counters are treated as one
+    /// response. The `legacy:` prefix keeps these ids apart from real ones, and a
+    /// later re-process of the source file replaces them with the real id.
+    /// Returns the number of rows updated.
+    pub async fn backfill_message_ids(&self) -> Result<u64> {
+        let result = sqlx::query(
+            "UPDATE messages SET message_id =
+                'legacy:' || session_id || ':' || COALESCE(model, '') || ':' ||
+                input_tokens || '/' || cache_creation_tokens || '/' ||
+                cache_read_tokens || '/' || output_tokens
+             WHERE type = 'assistant'
+               AND input_tokens IS NOT NULL
+               AND message_id IS NULL",
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected())
+    }
+
+    /// Number of assistant rows that still lack a `message_id`.
+    pub async fn count_missing_message_id(&self) -> Result<i64> {
+        let (n,): (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM messages
+             WHERE type = 'assistant' AND input_tokens IS NOT NULL AND message_id IS NULL",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(n)
     }
 
     pub async fn insert_raw_event(
